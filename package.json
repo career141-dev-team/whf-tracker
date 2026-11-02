@@ -1,0 +1,30 @@
+{
+  "name": "wfh-tracker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p 3700",
+    "build": "next build",
+    "start": "next start -p 3700",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p convex",
+    "test": "node --import tsx tests/tracking.test.ts && node --import tsx tests/extension.test.ts",
+    "backend:up": "docker compose -f deploy/local/docker-compose.yml --env-file deploy/local/.env.backend.local up -d",
+    "backend:down": "docker compose -f deploy/local/docker-compose.yml --env-file deploy/local/.env.backend.local down",
+    "convex:deploy": "convex dev --once"
+  },
+  "dependencies": {
+    "convex": "^1.45.0",
+    "next": "^16.4.3",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "server-only": "^0.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "tsx": "^4.19.0",
+    "typescript": "^5"
+  }
+}

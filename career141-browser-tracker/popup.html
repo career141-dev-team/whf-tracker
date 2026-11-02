@@ -1,0 +1,13 @@
+﻿<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Work From Home Tracker</title><link rel="stylesheet" href="style.css"></head>
+<body class="popup"><main>
+<div class="eyebrow">CAREER141</div><h1>Work From Home Tracker</h1>
+<p id="status" class="status" role="status">Loading…</p><p id="account"></p>
+<label for="email">Career141 email</label><input id="email" type="email" autocomplete="email" placeholder="you@career141.com">
+<details><summary>Connection settings</summary><label for="origin">Work From Home Tracker address</label><input id="origin" type="url" value="http://localhost:3700"><p class="muted">Use the address where you open the Work From Home Tracker website.</p></details>
+<p id="destination" class="muted"></p>
+<label class="check"><input id="consent" type="checkbox"><span>I agree to share website domains, foreground/idle time and mouse activity counts with the Work From Home Tracker, where admins and leads can see them, until I pause. Typed text and messages are not collected.</span></label>
+<div class="actions"><button id="start">Start tracking</button><button id="pause" class="secondary">Pause</button></div>
+<p id="sync" role="status"></p><p id="error" role="alert"></p>
+<footer>Uses the account already signed in on your Work From Home Tracker website tab. Refresh already-open websites after installing or reloading. Private windows are excluded.</footer>
+</main><script src="popup.js" type="module"></script></body></html>

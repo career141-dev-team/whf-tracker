@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Career141 Work From Home Tracker",
+  "version": "1.0.0",
+  "description": "Opt-in website activity shared with the Work From Home Tracker. Admins and leads see everyone; you see your own.",
+  "minimum_chrome_version": "120",
+  "permissions": ["tabs", "storage", "idle", "alarms", "scripting"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Work From Home Tracker", "default_popup": "popup.html" },
+  "incognito": "not_allowed",
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["activity.js"],
+    "run_at": "document_idle"
+  }]
+}
