@@ -1,4 +1,4 @@
-import { newState, domainOf, dayKey, settle, prune } from './core.js';
+import { newState, domainOf, dayKey, settle, prune, pageOf, cleanTitle, pageRow, PAGE_CONSENT_VERSION } from './core.js';
 
 let queue = Promise.resolve();
 let lastUploadAttempt = 0;
@@ -58,10 +58,10 @@ function systemOrigin(value) {
   return url.origin;
 }
 
-async function upload(pairing, rows, enabled) {
+async function upload(pairing, rows, enabled, pages = []) {
   const response = await fetch(`${pairing.origin}/api/track/upload`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pairing.token}` },
-    body: JSON.stringify({ rows, enabled }), signal: AbortSignal.timeout(10000), credentials: 'omit', redirect: 'error'
+    body: JSON.stringify({ rows, pages, enabled }), signal: AbortSignal.timeout(10000), credentials: 'omit', redirect: 'error'
   });
   const data = await response.json();
   if (!response.ok || !data.ok) {
@@ -91,6 +91,14 @@ async function sync(state, force = false) {
       for (const [key, row] of batch) sent[key] = row.lastSeen;
     }
     pairing.sent = Object.fromEntries(Object.keys(state.rows).filter(key => sent[key] !== undefined).map(key => [key, sent[key]]));
+    const sentPages = pairing.sentPages || {};
+    const pageEntries = Object.entries(state.pages || {}).filter(([key, row]) => sentPages[key] !== row.lastSeen);
+    for (let offset = 0; offset < pageEntries.length; offset += 100) {
+      const batch = pageEntries.slice(offset, offset + 100);
+      await upload(pairing, [], state.enabled, batch.map(([, { name, ...row }]) => row));
+      for (const [key, row] of batch) sentPages[key] = row.lastSeen;
+    }
+    pairing.sentPages = Object.fromEntries(Object.keys(state.pages || {}).filter(key => sentPages[key] !== undefined).map(key => [key, sentPages[key]]));
     pairing.lastSyncAt = Date.now(); pairing.error = ''; pairing.needsSignIn = false;
   } catch (error) {
     pairing.error = error.message || 'Upload failed. Will retry automatically.';
@@ -106,6 +114,9 @@ function serial(task) {
 
 async function read() {
   const state = (await chrome.storage.local.get('tracker')).tracker || newState();
+  // Older versions stored neither: they keep recording domains only until the new notice is accepted.
+  state.pages ||= {};
+  state.consentVersion ||= 0;
   const { pairing } = await chrome.storage.local.get('pairing');
   // Older local-pilot versions could be ON with only a typed name. Updating
   // must unlock email sign-in without deleting their existing activity.
@@ -124,7 +135,7 @@ async function selected() {
   if (!win) return null;
   const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
   const domain = tab && !tab.incognito && domainOf(tab.url);
-  return domain ? { tabId: tab.id, domain } : null;
+  return domain ? { tabId: tab.id, domain, url: tab.url, title: tab.title } : null;
 }
 
 async function badge(state) {
@@ -144,7 +155,12 @@ async function checkpoint(command, sender) {
     const { pairing } = await chrome.storage.local.get('pairing');
     if (!pairing?.email || !pairing.token || !state.name || command.consent !== true) throw new Error('Connect your account and accept the tracking notice.');
     state.consent = true;
+    state.consentVersion = PAGE_CONSENT_VERSION;
     state.enabled = true;
+  }
+  if (command?.type === 'accept-page-detail') {
+    if (command.consent !== true) throw new Error('Tick the notice box before accepting.');
+    state.consentVersion = PAGE_CONSENT_VERSION;
   }
   if (command?.type === 'pause') state.enabled = false;
   if (command?.type === 'clear') {
@@ -153,7 +169,9 @@ async function checkpoint(command, sender) {
 
   const idle = await chrome.idle.queryState(60);
   if (state.enabled && tab) {
-    state.cursor = { ...tab, at: now, active: idle === 'active' };
+    // Page and title are kept only under the current notice; the full URL is never stored.
+    const page = state.consentVersion >= PAGE_CONSENT_VERSION ? pageOf(tab.url) : null;
+    state.cursor = { tabId: tab.tabId, domain: tab.domain, page, title: page ? cleanTitle(tab.title) : '', at: now, active: idle === 'active' };
     // Validate sender and foreground tab; never trust page-provided URLs.
     if (command?.type === 'activity' && idle === 'active' && sender?.tab?.id === tab.tabId && !sender.tab.incognito && domainOf(sender.url) === tab.domain) {
       const key = JSON.stringify([dayKey(now), state.name, tab.domain]);
@@ -162,11 +180,15 @@ async function checkpoint(command, sender) {
         foregroundMs: 0, activeMs: 0, idleMs: 0,
         clicks: 0, scrolls: 0, movementSeconds: 0, lastSeen: now
       };
+      const pageBucket = page && pageRow(state, dayKey(now), tab.domain, page.path, state.cursor.title, now);
       for (const field of ['clicks', 'scrolls', 'movementSeconds']) {
         const value = Number(command[field]);
-        row[field] += Number.isFinite(value) ? Math.max(0, Math.min(field === 'movementSeconds' ? 30 : 1000, Math.floor(value))) : 0;
+        const amount = Number.isFinite(value) ? Math.max(0, Math.min(field === 'movementSeconds' ? 30 : 1000, Math.floor(value))) : 0;
+        row[field] += amount;
+        if (pageBucket) pageBucket[field] += amount;
       }
       row.lastSeen = now;
+      if (pageBucket) pageBucket.lastSeen = now;
     }
   }
   state.updatedAt = now;
@@ -178,7 +200,13 @@ async function checkpoint(command, sender) {
 
 function tick() { serial(() => checkpoint()).catch(() => {}); }
 chrome.tabs.onActivated.addListener(tick);
-chrome.tabs.onUpdated.addListener((_id, change) => { if (change.url || change.status === 'complete') tick(); });
+// A single-page site (YouTube, LinkedIn) changes the URL first and the title a moment later, and
+// some titles change constantly. So a title change checkpoints at most once every 3 seconds.
+let titleTimer = null;
+chrome.tabs.onUpdated.addListener((_id, change) => {
+  if (change.url || change.status === 'complete') tick();
+  else if (change.title && !titleTimer) titleTimer = setTimeout(() => { titleTimer = null; tick(); }, 3000);
+});
 chrome.tabs.onRemoved.addListener(tick);
 chrome.windows.onFocusChanged.addListener(tick);
 chrome.idle.onStateChanged.addListener(tick);
@@ -204,7 +232,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     signIn(message).then(state => sendResponse({ ok: true, state })).catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
-  if (!['activity', 'start', 'pause', 'status'].includes(message.type)) return false;
+  if (!['activity', 'start', 'pause', 'status', 'accept-page-detail'].includes(message.type)) return false;
   serial(() => checkpoint(message, sender))
     .then(state => sendResponse({ ok: true, ...(message.type === 'activity' ? {} : { state }) }))
     .catch(error => sendResponse({ ok: false, error: error.message }));

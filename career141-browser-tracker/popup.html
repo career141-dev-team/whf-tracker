@@ -6,7 +6,8 @@
 <label for="email">Career141 email</label><input id="email" type="email" autocomplete="email" placeholder="you@career141.com">
 <details><summary>Connection settings</summary><label for="origin">Work From Home Tracker address</label><input id="origin" type="url" value="http://localhost:3700"><p class="muted">Use the address where you open the Work From Home Tracker website.</p></details>
 <p id="destination" class="muted"></p>
-<label class="check"><input id="consent" type="checkbox"><span>I agree to share website domains, foreground/idle time and mouse activity counts with the Work From Home Tracker, where admins and leads can see them, until I pause. Typed text and messages are not collected.</span></label>
+<div id="upgrade" class="notice" hidden><strong>New: page-level tracking.</strong> Tick the box below to also share the pages you visit on each website, then choose Accept. Until then only website totals are shared.<div class="actions"><button id="accept">Accept</button></div></div>
+<label class="check"><input id="consent" type="checkbox"><span>I agree to share website domains, the pages I visit on them (page address without search terms or #fragments, and the page title), foreground/idle time and mouse activity counts with the Work From Home Tracker, where admins and leads can see them, until I pause. Webmail and password sites are shared as time only. Typed text and messages are not collected.</span></label>
 <div class="actions"><button id="start">Start tracking</button><button id="pause" class="secondary">Pause</button></div>
 <p id="sync" role="status"></p><p id="error" role="alert"></p>
 <footer>Uses the account already signed in on your Work From Home Tracker website tab. Refresh already-open websites after installing or reloading. Private windows are excluded.</footer>

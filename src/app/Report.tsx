@@ -1,9 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { trackingDay, type TrackingReport, type TrackingReportRow } from "@/lib/tracking";
-
-const duration = (ms: number) => `${Math.floor(ms / 3600000)}h ${Math.floor(ms / 60000) % 60}m ${Math.floor(ms / 1000) % 60}s`;
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { duration, trackingDay, type TrackingReport, type TrackingReportRow } from "@/lib/tracking";
+import { PageList } from "./PageList";
 
 export function Report({ people }: { people: { id: string; name: string; active: boolean }[] }) {
   const [date, setDate] = useState(() => trackingDay());
@@ -12,6 +11,8 @@ export function Report({ people }: { people: { id: string; name: string; active:
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [updated, setUpdated] = useState(0);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const toggle = (key: string) => setOpen(prev => { const next = new Set(prev); if (!next.delete(key)) next.add(key); return next; });
   const request = useRef(0);
   const refresh = useCallback(async () => {
     const id = ++request.current;
@@ -26,6 +27,7 @@ export function Report({ people }: { people: { id: string; name: string; active:
   }, [date, userId]);
   useEffect(() => {
     setReport(null);
+    setOpen(new Set());
     void refresh();
     const timer = setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 30000);
     return () => { clearInterval(timer); ++request.current; };
@@ -65,7 +67,18 @@ export function Report({ people }: { people: { id: string; name: string; active:
     <p role="status" className="soft">{report ? `${recent} browser${recent === 1 ? "" : "s"} recently syncing · Last upload: ${lastSync ? new Date(lastSync).toLocaleString("en-GB", { timeZone: "Asia/Colombo" }) : "No uploads yet"}` : loading ? "Loading tracking data…" : "Report unavailable"}</p>
     <div className="table-wrap"><table>
       <thead><tr>{["Person", "Website", "Time on website", "Active time", "Inactive time", "Clicks", "Scrolls", "Mouse movement (seconds)"].map(label => <th key={label}>{label}</th>)}</tr></thead>
-      <tbody>{rows.map(row => <tr key={JSON.stringify([row.userId, row.domain])}>{[row.name, row.domain, duration(row.foregroundMs), duration(row.activeMs), duration(row.idleMs), row.clicks, row.scrolls, row.movementSeconds].map((value, index) => <td key={index}>{value}</td>)}</tr>)}</tbody>
+      <tbody>{rows.map(row => {
+        const key = JSON.stringify([row.userId, row.domain]);
+        const isOpen = open.has(key);
+        return <Fragment key={key}>
+          <tr>
+            <td>{row.name}</td>
+            <td><button className="chev" aria-expanded={isOpen} aria-label={`${isOpen ? "Hide" : "Show"} pages on ${row.domain}`} onClick={() => toggle(key)}>{isOpen ? "▾" : "▸"}</button>{row.domain}</td>
+            {[duration(row.foregroundMs), duration(row.activeMs), duration(row.idleMs), row.clicks, row.scrolls, row.movementSeconds].map((value, index) => <td key={index}>{value}</td>)}
+          </tr>
+          {isOpen && <tr className="sub"><td colSpan={8}><PageList date={date} userId={row.userId} domain={row.domain} refreshed={updated} /></td></tr>}
+        </Fragment>;
+      })}</tbody>
     </table>{report && !rows.length && <p className="empty">No activity received for this date. The person must start tracking in the extension.</p>}</div>
     {updated > 0 && <p className="faint">Report refreshed at {new Date(updated).toLocaleTimeString("en-GB", { timeZone: "Asia/Colombo" })}. Updates every 30 seconds.</p>}
   </>;

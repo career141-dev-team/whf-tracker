@@ -36,6 +36,30 @@ export const list = internalQuery({
   },
 });
 
+/**
+ * Admin only: permanently delete a user with their browsers and activity.
+ * Rows go in batches to stay within a mutation's limits; done=false means call again.
+ */
+export const remove = internalMutation({
+  args: { actorId: v.string(), email: v.string() },
+  handler: async (ctx, args) => {
+    const actor = await requireActor(ctx, args.actorId);
+    if (actor.role !== "admin") throw new Error("Only admins can manage users.");
+    const user = await ctx.db.query("users").withIndex("by_email", q => q.eq("email", args.email.trim().toLowerCase())).unique();
+    if (!user) return { done: true };
+    if (user._id === actor._id) throw new Error("You cannot remove your own account.");
+    const rows = await ctx.db.query("trackingRows").withIndex("by_user_date", q => q.eq("userId", user._id)).take(4000);
+    for (const row of rows) await ctx.db.delete(row._id);
+    if (rows.length === 4000) return { done: false };
+    const pages = await ctx.db.query("trackingPages").withIndex("by_user_date_domain", q => q.eq("userId", user._id)).take(4000);
+    for (const page of pages) await ctx.db.delete(page._id);
+    if (pages.length === 4000) return { done: false };
+    for (const device of await ctx.db.query("trackingDevices").withIndex("by_user", q => q.eq("userId", user._id)).collect()) await ctx.db.delete(device._id);
+    await ctx.db.delete(user._id);
+    return { done: true };
+  },
+});
+
 /** Admin only: add a user, or change a user's name, role or active flag. */
 export const save = internalMutation({
   args: { actorId: v.string(), email: v.string(), name: v.string(), role, isActive: v.boolean() },

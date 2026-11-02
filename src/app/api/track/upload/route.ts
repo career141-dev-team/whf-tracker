@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { convexMutation } from "@/lib/convexServer";
-import { validateTrackingRows } from "@/lib/tracking";
+import { validatePageRows, validateTrackingRows } from "@/lib/tracking";
 
 export const dynamic = "force-dynamic";
 // The extension calls this from its own origin with a bearer token, so CORS is open; the token is the credential.
@@ -11,16 +11,17 @@ export function OPTIONS() { return new Response(null, { status: 204, headers });
 export async function POST(req: Request) {
   const token = req.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
   if (!token) return reply({ error: "Sign in with your Career141 email in the extension." }, 401);
-  let body: { rows: unknown; enabled: boolean };
+  let body: { rows: unknown; pages: unknown; enabled: boolean };
   try {
     const text = await req.text();
-    if (text.length > 128000) return reply({ error: "Tracking upload too large." }, 413);
+    if (text.length > 256000) return reply({ error: "Tracking upload too large." }, 413);
     body = JSON.parse(text);
     if (typeof body.enabled !== "boolean") throw new Error("Invalid tracking status.");
     body.rows = validateTrackingRows(body.rows);
+    body.pages = validatePageRows(body.pages);
   } catch { return reply({ error: "Invalid tracking data. Reload or update the extension." }, 400); }
   try {
-    const result = await convexMutation<{ ok: boolean }>("tracking:upload", { tokenHash: createHash("sha256").update(token).digest("hex"), rows: body.rows, enabled: body.enabled });
+    const result = await convexMutation<{ ok: boolean }>("tracking:upload", { tokenHash: createHash("sha256").update(token).digest("hex"), rows: body.rows, pages: body.pages, enabled: body.enabled });
     if (!result.ok) return reply({ error: "Browser sign-in expired or was disconnected. Pause, then start tracking to sign in again." }, 401);
     return reply(result);
   } catch { return reply({ error: "Upload unavailable. Your data stays in this browser and will retry." }, 503); }

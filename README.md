@@ -4,8 +4,17 @@ A browser extension (`career141-browser-tracker/`) records website activity, and
 shows it. Admins and leads see everyone; a user sees only their own activity. Self-contained:
 its own Convex backend, separate from the TA System.
 
-What is collected: website domain, foreground/idle time, click counts, scroll bursts and
-seconds with mouse movement. Never full URLs, page titles, typed text or screenshots.
+What is collected: website domain, and under each domain the pages visited (path and page title),
+with foreground/idle time, click counts, scroll bursts and seconds with mouse movement.
+The report groups by website; each row expands into a paginated list of its pages.
+Never collected: typed text, messages, screenshots, `#fragments`, or query strings (search terms,
+tokens) other than an allowlist that names the page itself (YouTube's `v`). Long id-like path
+segments (share links, reset tokens) are masked as `*`. Webmail, sign-in and password sites
+are recorded as time only, with no pages or titles. The rules are in
+`career141-browser-tracker/core.js`, and the server re-checks every page it receives with the same code.
+
+Page-level tracking needs the version 2 notice. An install from before it keeps sending
+website totals only until its user ticks the new notice and chooses Accept in the extension.
 Data is kept for 30 days. Dates use Asia/Colombo.
 
 ## Run it locally

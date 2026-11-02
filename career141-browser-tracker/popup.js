@@ -14,7 +14,9 @@ async function send(payload) {
     $('email').value = pairing?.email || $('email').value;
     $('email').disabled = tracking;
     $('origin').disabled = tracking;
-    $('consent').checked = state.consent;
+    // The notice changed with page-level tracking, so it must be ticked again.
+    $('consent').checked = state.consentVersion >= 2;
+    $('upgrade').hidden = !(tracking && state.consentVersion < 2);
     $('start').disabled = tracking;
     $('pause').disabled = !tracking;
     $('destination').textContent = `Reports go to: ${$('origin').value}`;
@@ -26,5 +28,6 @@ $('start').onclick = async () => {
   await send({ type: 'sign-in', origin: $('origin').value, email: $('email').value, consent: $('consent').checked });
 };
 $('pause').onclick = () => send({ type: 'pause' });
+$('accept').onclick = () => send({ type: 'accept-page-detail', consent: $('consent').checked });
 $('origin').oninput = () => { $('destination').textContent = `Reports go to: ${$('origin').value}`; };
 send({ type: 'status' });
