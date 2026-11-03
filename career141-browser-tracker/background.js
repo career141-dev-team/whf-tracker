@@ -1,4 +1,4 @@
-import { newState, domainOf, dayKey, settle, prune, pageOf, cleanTitle, pageRow, PAGE_CONSENT_VERSION } from './core.js';
+import { newState, domainOf, dayKey, settle, prune, pageOf, cleanTitle, pageRow, titleAllowed, cleanLabel, PAGE_CONSENT_VERSION, CONSENT_VERSION, MAX_CLICK_LOG } from './core.js';
 
 let queue = Promise.resolve();
 let lastUploadAttempt = 0;
@@ -58,10 +58,10 @@ function systemOrigin(value) {
   return url.origin;
 }
 
-async function upload(pairing, rows, enabled, pages = []) {
+async function upload(pairing, rows, enabled, pages = [], pageDetail = false, timeline = {}) {
   const response = await fetch(`${pairing.origin}/api/track/upload`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pairing.token}` },
-    body: JSON.stringify({ rows, pages, enabled }), signal: AbortSignal.timeout(10000), credentials: 'omit', redirect: 'error'
+    body: JSON.stringify({ rows, pages, enabled, pageDetail, ...timeline }), signal: AbortSignal.timeout(10000), credentials: 'omit', redirect: 'error'
   });
   const data = await response.json();
   if (!response.ok || !data.ok) {
@@ -84,10 +84,12 @@ async function sync(state, force = false) {
   try {
     const sent = pairing.sent || {};
     const entries = Object.entries(state.rows).filter(([key, row]) => sent[key] !== row.lastSeen);
+    // Tells the report whether this browser shares pages yet, so admins can see who still has to accept the notice.
+    const pageDetail = state.consentVersion >= PAGE_CONSENT_VERSION;
     // An empty upload still reports pause/start and confirms the connection.
     for (let offset = 0; offset < Math.max(entries.length, 1); offset += 200) {
       const batch = entries.slice(offset, offset + 200);
-      await upload(pairing, batch.map(([, { name, ...row }]) => row), state.enabled);
+      await upload(pairing, batch.map(([, { name, ...row }]) => row), state.enabled, [], pageDetail);
       for (const [key, row] of batch) sent[key] = row.lastSeen;
     }
     pairing.sent = Object.fromEntries(Object.keys(state.rows).filter(key => sent[key] !== undefined).map(key => [key, sent[key]]));
@@ -95,10 +97,27 @@ async function sync(state, force = false) {
     const pageEntries = Object.entries(state.pages || {}).filter(([key, row]) => sentPages[key] !== row.lastSeen);
     for (let offset = 0; offset < pageEntries.length; offset += 100) {
       const batch = pageEntries.slice(offset, offset + 100);
-      await upload(pairing, [], state.enabled, batch.map(([, { name, ...row }]) => row));
+      await upload(pairing, [], state.enabled, batch.map(([, { name, ...row }]) => row), pageDetail);
       for (const [key, row] of batch) sentPages[key] = row.lastSeen;
     }
     pairing.sentPages = Object.fromEntries(Object.keys(state.pages || {}).filter(key => sentPages[key] !== undefined).map(key => [key, sentPages[key]]));
+    // A segment is re-sent whenever it grows; the server keeps the latest copy by its start time.
+    const sentTimeline = pairing.sentTimeline || {};
+    const version = segment => `${segment.end}/${segment.clicks}/${segment.movementSeconds}`;
+    const segments = state.timeline.filter(segment => sentTimeline[segment.start] !== version(segment));
+    for (let offset = 0; offset < segments.length; offset += 100) {
+      const batch = segments.slice(offset, offset + 100);
+      await upload(pairing, [], state.enabled, [], pageDetail, { timeline: batch });
+      for (const segment of batch) sentTimeline[segment.start] = version(segment);
+    }
+    pairing.sentTimeline = Object.fromEntries(state.timeline.filter(segment => sentTimeline[segment.start]).map(segment => [segment.start, sentTimeline[segment.start]]));
+    // Clicks are sent once, then dropped from this browser.
+    while (state.clickLog.length) {
+      const batch = state.clickLog.slice(0, 100);
+      await upload(pairing, [], state.enabled, [], pageDetail, { clicks: batch });
+      state.clickLog = state.clickLog.slice(batch.length);
+      await chrome.storage.local.set({ tracker: state });
+    }
     pairing.lastSyncAt = Date.now(); pairing.error = ''; pairing.needsSignIn = false;
   } catch (error) {
     pairing.error = error.message || 'Upload failed. Will retry automatically.';
@@ -117,6 +136,8 @@ async function read() {
   // Older versions stored neither: they keep recording domains only until the new notice is accepted.
   state.pages ||= {};
   state.consentVersion ||= 0;
+  state.timeline ||= [];
+  state.clickLog ||= [];
   const { pairing } = await chrome.storage.local.get('pairing');
   // Older local-pilot versions could be ON with only a typed name. Updating
   // must unlock email sign-in without deleting their existing activity.
@@ -131,17 +152,21 @@ async function read() {
 
 async function selected() {
   const windows = await chrome.windows.getAll({ windowTypes: ['normal'] });
-  const win = windows.find(item => item.focused && !item.incognito);
-  if (!win) return null;
+  const win = windows.find(item => item.focused);
+  // false: no Chrome window has focus, so the person is in another app. null: Chrome has focus but no website.
+  if (!win) return false;
+  if (win.incognito) return null;
   const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
   const domain = tab && !tab.incognito && domainOf(tab.url);
   return domain ? { tabId: tab.id, domain, url: tab.url, title: tab.title } : null;
 }
 
 async function badge(state) {
-  await chrome.action.setBadgeText({ text: state.enabled ? 'ON' : '' });
-  await chrome.action.setBadgeBackgroundColor({ color: '#157347' });
-  await chrome.action.setTitle({ title: state.enabled ? 'TA tracking ON — click to pause' : 'TA tracking paused' });
+  // Tracking without the page notice accepted sends totals only, so it asks for attention.
+  const needsNotice = state.enabled && state.consentVersion < CONSENT_VERSION;
+  await chrome.action.setBadgeText({ text: needsNotice ? '!' : state.enabled ? 'ON' : '' });
+  await chrome.action.setBadgeBackgroundColor({ color: needsNotice ? '#b35c00' : '#157347' });
+  await chrome.action.setTitle({ title: needsNotice ? 'TA tracking ON — open to accept the new tracking notice' : state.enabled ? 'TA tracking ON — click to pause' : 'TA tracking paused' });
 }
 
 async function checkpoint(command, sender) {
@@ -155,12 +180,12 @@ async function checkpoint(command, sender) {
     const { pairing } = await chrome.storage.local.get('pairing');
     if (!pairing?.email || !pairing.token || !state.name || command.consent !== true) throw new Error('Connect your account and accept the tracking notice.');
     state.consent = true;
-    state.consentVersion = PAGE_CONSENT_VERSION;
+    state.consentVersion = CONSENT_VERSION;
     state.enabled = true;
   }
   if (command?.type === 'accept-page-detail') {
     if (command.consent !== true) throw new Error('Tick the notice box before accepting.');
-    state.consentVersion = PAGE_CONSENT_VERSION;
+    state.consentVersion = CONSENT_VERSION;
   }
   if (command?.type === 'pause') state.enabled = false;
   if (command?.type === 'clear') {
@@ -171,7 +196,7 @@ async function checkpoint(command, sender) {
   if (state.enabled && tab) {
     // Page and title are kept only under the current notice; the full URL is never stored.
     const page = state.consentVersion >= PAGE_CONSENT_VERSION ? pageOf(tab.url) : null;
-    state.cursor = { tabId: tab.tabId, domain: tab.domain, page, title: page ? cleanTitle(tab.title) : '', at: now, active: idle === 'active' };
+    state.cursor = { tabId: tab.tabId, domain: tab.domain, page, title: page && titleAllowed(page.domain) ? cleanTitle(tab.title) : '', at: now, active: idle === 'active' };
     // Validate sender and foreground tab; never trust page-provided URLs.
     if (command?.type === 'activity' && idle === 'active' && sender?.tab?.id === tab.tabId && !sender.tab.incognito && domainOf(sender.url) === tab.domain) {
       const key = JSON.stringify([dayKey(now), state.name, tab.domain]);
@@ -181,15 +206,31 @@ async function checkpoint(command, sender) {
         clicks: 0, scrolls: 0, movementSeconds: 0, lastSeen: now
       };
       const pageBucket = page && pageRow(state, dayKey(now), tab.domain, page.path, state.cursor.title, now);
+      // settle() just ended the current timeline segment at now, so it is the last one.
+      const segment = state.timeline.at(-1);
+      const current = segment?.end === now && segment.kind === 'page' && segment.domain === tab.domain && segment.path === (page?.path || '') ? segment : null;
       for (const field of ['clicks', 'scrolls', 'movementSeconds']) {
         const value = Number(command[field]);
         const amount = Number.isFinite(value) ? Math.max(0, Math.min(field === 'movementSeconds' ? 30 : 1000, Math.floor(value))) : 0;
         row[field] += amount;
         if (pageBucket) pageBucket[field] += amount;
+        if (current && field !== 'scrolls') current[field] += amount;
       }
       row.lastSeen = now;
       if (pageBucket) pageBucket.lastSeen = now;
+      if (state.consentVersion >= CONSENT_VERSION && Array.isArray(command.events)) {
+        // Labels and link targets only where page detail and titles are allowed (not webmail or Outlook).
+        const detail = Boolean(page) && titleAllowed(tab.domain);
+        for (const event of command.events.slice(0, 50)) {
+          const at = Number.isSafeInteger(event?.at) && event.at <= now && event.at > now - 30000 ? event.at : now;
+          const link = detail && typeof event?.href === 'string' ? pageOf(event.href) : null;
+          state.clickLog.push({ date: dayKey(at), at, domain: tab.domain, path: page?.path || '', label: detail ? cleanLabel(event?.label) : '', link: link ? link.domain + link.path : '' });
+        }
+        if (state.clickLog.length > MAX_CLICK_LOG) state.clickLog.splice(0, state.clickLog.length - MAX_CLICK_LOG);
+      }
     }
+  } else if (state.enabled && tab === false && state.consentVersion >= CONSENT_VERSION) {
+    state.cursor = { at: now, active: idle === 'active' };
   }
   state.updatedAt = now;
   await chrome.storage.local.set({ tracker: state });

@@ -1,11 +1,22 @@
 (() => {
-  // Aggregate event counts only: never inspect targets, input values or text.
+  // Counts, plus the label of a clicked link or button. Never input values or typed text.
   let clicks = 0, scrolls = 0;
+  let events = [];
   let movement = new Set();
   let lastScroll = 0;
   const visible = () => document.visibilityState === 'visible' && document.hasFocus();
   document.addEventListener('click', event => {
-    if (event.isTrusted && visible()) clicks++;
+    if (!event.isTrusted || !visible()) return;
+    clicks++;
+    const target = event.target instanceof Element ? event.target : null;
+    // Clicks in form fields or editable areas keep no label: the text there is what the person typed.
+    const field = target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+    const control = !field && target?.closest('a[href], button, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=option]');
+    if (events.length < 50) events.push({
+      at: Date.now(),
+      label: control ? (control.getAttribute('aria-label') || control.innerText || control.title || '').slice(0, 200) : '',
+      href: control?.closest('a[href]')?.href || ''
+    });
   }, { passive: true, capture: true });
   document.addEventListener('scroll', event => {
     if (event.isTrusted && visible() && Date.now() - lastScroll > 250) {
@@ -17,8 +28,9 @@
     if (event.isTrusted && visible()) movement.add(Math.floor(Date.now() / 1000));
   }, { passive: true });
   async function flush() {
-    const payload = { type: 'activity', clicks, scrolls, movementSeconds: movement.size };
+    const payload = { type: 'activity', clicks, scrolls, movementSeconds: movement.size, events };
     clicks = scrolls = 0;
+    events = [];
     movement.clear();
     if (!visible()) return;
     try { await chrome.runtime.sendMessage(payload); } catch { /* Reload after extension updates. */ }

@@ -14,20 +14,23 @@ async function send(payload) {
     $('email').value = pairing?.email || $('email').value;
     $('email').disabled = tracking;
     $('origin').disabled = tracking;
-    // The notice changed with page-level tracking, so it must be ticked again.
-    $('consent').checked = state.consentVersion >= 2;
-    $('upgrade').hidden = !(tracking && state.consentVersion < 2);
+    // The notice changed with the activity timeline (version 3), so it must be ticked again.
+    // Only ever ticks: a late reply must not undo a box the person has just ticked.
+    if (state.consentVersion >= 3) $('consent').checked = true;
+    $('upgrade').hidden = !(tracking && state.consentVersion < 3);
+    $('accept').disabled = !$('consent').checked;
     $('start').disabled = tracking;
     $('pause').disabled = !tracking;
     $('destination').textContent = `Reports go to: ${$('origin').value}`;
     $('sync').textContent = pairing?.error || (pairing?.lastSyncAt ? `Last upload: ${new Date(pairing.lastSyncAt).toLocaleTimeString()}` : 'No activity uploaded yet.');
-  } catch (error) { $('error').textContent = error.message; $('start').disabled = false; }
+  } catch (error) { $('error').textContent = error.message; $('start').disabled = false; $('accept').disabled = !$('consent').checked; }
 }
 $('start').onclick = async () => {
   $('start').disabled = true;
   await send({ type: 'sign-in', origin: $('origin').value, email: $('email').value, consent: $('consent').checked });
 };
 $('pause').onclick = () => send({ type: 'pause' });
-$('accept').onclick = () => send({ type: 'accept-page-detail', consent: $('consent').checked });
+$('accept').onclick = () => { $('accept').disabled = true; return send({ type: 'accept-page-detail', consent: $('consent').checked }); };
+$('consent').onchange = () => { $('accept').disabled = !$('consent').checked; };
 $('origin').oninput = () => { $('destination').textContent = `Reports go to: ${$('origin').value}`; };
 send({ type: 'status' });

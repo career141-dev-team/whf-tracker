@@ -9,6 +9,8 @@ export default defineSchema({
   trackingDevices: defineTable({
     userId: v.id("users"), tokenHash: v.string(), expiresAt: v.number(),
     createdAt: v.number(), lastSyncAt: v.number(), enabled: v.boolean(),
+    // Whether the browser shares pages (page notice accepted). Missing on extensions before 1.2.0.
+    pageDetail: v.optional(v.boolean()),
   }).index("by_token", ["tokenHash"]).index("by_user", ["userId"]),
   trackingRows: defineTable({
     deviceId: v.id("trackingDevices"), userId: v.id("users"), date: v.string(), domain: v.string(),
@@ -26,4 +28,15 @@ export default defineSchema({
   }).index("by_device_date_domain_path", ["deviceId", "date", "domain", "path"])
     .index("by_user_date_domain", ["userId", "date", "domain"])
     .index("by_lastSeen", ["lastSeen"]),
+  // The real-time view: one row per stretch on a page, outside the browser, or away.
+  trackingTimeline: defineTable({
+    deviceId: v.id("trackingDevices"), userId: v.id("users"), date: v.string(), start: v.number(), end: v.number(),
+    kind: v.union(v.literal("page"), v.literal("outside"), v.literal("away")), domain: v.string(), path: v.string(), title: v.string(),
+    activeMs: v.number(), idleMs: v.number(), movementSeconds: v.number(), clicks: v.number(),
+  }).index("by_device_start", ["deviceId", "start"]).index("by_user_date", ["userId", "date"]).index("by_end", ["end"]),
+  // One row per click, with the clicked link or button label.
+  trackingClicks: defineTable({
+    deviceId: v.id("trackingDevices"), userId: v.id("users"), date: v.string(), at: v.number(),
+    domain: v.string(), path: v.string(), label: v.string(), link: v.string(),
+  }).index("by_device_at", ["deviceId", "at"]).index("by_user_date", ["userId", "date"]).index("by_at", ["at"]),
 });

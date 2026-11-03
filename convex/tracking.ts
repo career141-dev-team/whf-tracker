@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { requireActor } from "./users";
-import { canViewAll, validateTrackingRows, validatePageRows, validTrackingDate, TRACKING_RETENTION_MS, type PageList } from "../src/lib/tracking";
+import { canViewAll, validateTrackingRows, validatePageRows, validateTimeline, validateClicks, validTrackingDate, TRACKING_RETENTION_MS, summarize, dateRange, type PageList, type Timeline, type Analytics } from "../src/lib/tracking";
 
 export const pair = internalMutation({
   args: { actorId: v.string(), tokenHash: v.string() },
@@ -19,7 +19,7 @@ export const pair = internalMutation({
 });
 
 export const upload = internalMutation({
-  args: { tokenHash: v.string(), rows: v.any(), pages: v.optional(v.any()), enabled: v.boolean() },
+  args: { tokenHash: v.string(), rows: v.any(), pages: v.optional(v.any()), timeline: v.optional(v.any()), clicks: v.optional(v.any()), enabled: v.boolean(), pageDetail: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const device = await ctx.db.query("trackingDevices").withIndex("by_token", q => q.eq("tokenHash", args.tokenHash)).unique();
     if (!device || device.expiresAt <= Date.now()) return { ok: false as const };
@@ -37,7 +37,17 @@ export const upload = internalMutation({
       if (!existing) await ctx.db.insert("trackingPages", { ...page, deviceId: device._id, userId: device.userId });
       else if (page.lastSeen >= existing.lastSeen && page.foregroundMs >= existing.foregroundMs && page.clicks >= existing.clicks && page.scrolls >= existing.scrolls && page.movementSeconds >= existing.movementSeconds) await ctx.db.patch(existing._id, page);
     }
-    await ctx.db.patch(device._id, { lastSyncAt: Date.now(), enabled: args.enabled });
+    for (const segment of validateTimeline(args.timeline)) {
+      const existing = await ctx.db.query("trackingTimeline").withIndex("by_device_start", q => q.eq("deviceId", device._id).eq("start", segment.start)).first();
+      if (!existing) await ctx.db.insert("trackingTimeline", { ...segment, deviceId: device._id, userId: device.userId });
+      else if (segment.end >= existing.end && segment.clicks >= existing.clicks && segment.movementSeconds >= existing.movementSeconds) await ctx.db.patch(existing._id, segment);
+    }
+    for (const click of validateClicks(args.clicks)) {
+      // A retried upload resends the same clicks; same browser, time and label is the same click.
+      const same = await ctx.db.query("trackingClicks").withIndex("by_device_at", q => q.eq("deviceId", device._id).eq("at", click.at)).collect();
+      if (!same.some(c => c.label === click.label && c.path === click.path)) await ctx.db.insert("trackingClicks", { ...click, deviceId: device._id, userId: device.userId });
+    }
+    await ctx.db.patch(device._id, { lastSyncAt: Date.now(), enabled: args.enabled, pageDetail: args.pageDetail ?? false });
     return { ok: true as const, name: user.name, email: user.email };
   },
 });
@@ -59,7 +69,7 @@ export const report = internalQuery({
     const users = new Map((await ctx.db.query("users").collect()).map(user => [String(user._id), user.name]));
     return {
       rows: rows.filter(row => row.lastSeen >= Date.now() - TRACKING_RETENTION_MS).map(({ _id, _creationTime, deviceId, ...row }) => ({ ...row, name: users.get(String(row.userId)) ?? "Unknown user" })),
-      devices: devices.map(d => ({ userId: d.userId, lastSyncAt: d.lastSyncAt, enabled: d.enabled && d.expiresAt > Date.now() })),
+      devices: devices.map(d => ({ userId: d.userId, lastSyncAt: d.lastSyncAt, enabled: d.enabled && d.expiresAt > Date.now(), pageDetail: d.pageDetail === true })),
     };
   },
 });
@@ -88,6 +98,43 @@ export const pages = internalQuery({
   },
 });
 
+/** One person's timeline and clicks for a day, newest first, across their browsers. */
+export const timeline = internalQuery({
+  args: { actorId: v.string(), date: v.string(), userId: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<Timeline> => {
+    const actor = await requireActor(ctx, args.actorId);
+    if (!validTrackingDate(args.date)) throw new Error("Choose a date within the last 30 days.");
+    // A plain user can only ever read their own timeline, whatever userId they send.
+    const userId = canViewAll(actor.role) ? args.userId : actor._id;
+    if (!userId) throw new Error("Choose a person to see their real-time log.");
+    const segments = await ctx.db.query("trackingTimeline").withIndex("by_user_date", q => q.eq("userId", userId as typeof actor._id).eq("date", args.date)).take(10001);
+    const clicks = await ctx.db.query("trackingClicks").withIndex("by_user_date", q => q.eq("userId", userId as typeof actor._id).eq("date", args.date)).take(20001);
+    if (segments.length > 10000 || clicks.length > 20000) throw new Error("Too much activity to show for this day.");
+    return {
+      segments: segments.map(({ _id, _creationTime, deviceId, userId, ...s }) => s).sort((a, b) => b.start - a.start),
+      clicks: clicks.map(({ _id, _creationTime, deviceId, userId, ...c }) => c).sort((a, b) => b.at - a.at),
+    };
+  },
+});
+
+/** One person's chart data for a range of up to 31 days, across their browsers. */
+export const analytics = internalQuery({
+  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<Analytics> => {
+    const actor = await requireActor(ctx, args.actorId);
+    if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
+    // A plain user can only ever read their own analytics, whatever userId they send.
+    const userId = canViewAll(actor.role) ? args.userId : actor._id;
+    if (!userId) throw new Error("Choose a person to see their analytics.");
+    const range = (q: any) => q.eq("userId", userId).gte("date", args.from).lte("date", args.to);
+    const rows = await ctx.db.query("trackingRows").withIndex("by_user_date", range).take(20001);
+    const segments = await ctx.db.query("trackingTimeline").withIndex("by_user_date", range).take(50001);
+    if (rows.length > 20000 || segments.length > 50000) throw new Error("Too much activity for this range. Choose a shorter range.");
+    // shortcut: segments from two browsers open at once are summed, not merged; merge overlaps if TAs often run two tracked browsers.
+    return summarize(rows.filter(row => row.lastSeen >= Date.now() - TRACKING_RETENTION_MS), segments, dateRange(args.from, args.to));
+  },
+});
+
 export const disconnect = internalMutation({
   args: { actorId: v.string() },
   handler: async (ctx, args) => {
@@ -103,5 +150,9 @@ export const purgeExpired = internalMutation({
     for (const row of rows) await ctx.db.delete(row._id);
     const stale = await ctx.db.query("trackingPages").withIndex("by_lastSeen", q => q.lt("lastSeen", Date.now() - TRACKING_RETENTION_MS)).take(1000);
     for (const page of stale) await ctx.db.delete(page._id);
+    const oldSegments = await ctx.db.query("trackingTimeline").withIndex("by_end", q => q.lt("end", Date.now() - TRACKING_RETENTION_MS)).take(1000);
+    for (const segment of oldSegments) await ctx.db.delete(segment._id);
+    const oldClicks = await ctx.db.query("trackingClicks").withIndex("by_at", q => q.lt("at", Date.now() - TRACKING_RETENTION_MS)).take(1000);
+    for (const click of oldClicks) await ctx.db.delete(click._id);
   },
 });

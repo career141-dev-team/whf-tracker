@@ -7,6 +7,7 @@ import * as core from "../career141-browser-tracker/core.js";
 let clock = Date.now();
 let listener: any;
 let offline = false;
+let badgeText = "";
 const storage: Record<string, any> = {};
 const uploads: any[] = [];
 let authCount = 0;
@@ -14,16 +15,18 @@ let invalidSession = false;
 let missingTab = false;
 let activeUrl = "https://web.whatsapp.com/";
 let activeTitle = "WhatsApp";
+let focused = true;
+let idleState = "active";
 const appOrigin = "http://localhost:3700";
 const startupListeners: (() => void)[] = [];
 const event = () => ({ addListener() {} });
 const chrome = {
   storage: { local: { async get(key: string) { return structuredClone({ [key]: storage[key] }); }, async set(data: any) { Object.assign(storage, structuredClone(data)); } } },
   tabs: { async query(query: any) { return query.url ? missingTab ? [] : [{ id: 20, url: `${appOrigin}/connect`, incognito: false }] : [{ id: 10, url: activeUrl, title: activeTitle, incognito: false }]; }, onActivated: event(), onUpdated: event(), onRemoved: event() },
-  windows: { async getAll() { return [{ id: 1, focused: true, incognito: false }]; }, onFocusChanged: event() },
-  idle: { async queryState() { return "active"; }, async setDetectionInterval() {}, onStateChanged: event() },
+  windows: { async getAll() { return [{ id: 1, focused, incognito: false }]; }, onFocusChanged: event() },
+  idle: { async queryState() { return idleState; }, async setDetectionInterval() {}, onStateChanged: event() },
   alarms: { onAlarm: event(), async create() {} },
-  action: { async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle() {} },
+  action: { async setBadgeText({ text }: { text: string }) { badgeText = text; }, async setBadgeBackgroundColor() {}, async setTitle() {} },
   runtime: { getURL: (path: string) => `chrome-extension://test/${path}`, onInstalled: event(), onStartup: { addListener(fn: () => void) { startupListeners.push(fn); } }, onMessage: { addListener(fn: any) { listener = fn; } } },
   scripting: {
     async executeScript({ target, args, func }: any) {
@@ -144,14 +147,58 @@ assert.equal(JSON.stringify(storage.tracker).includes("Secret subject"), false, 
 storage.tracker.consentVersion = 1; // an install from before page-level tracking
 await visit("https://example.com/private/page", "Private page", 10000);
 assert.equal(Object.values(storage.tracker.pages).some((p: any) => p.domain === "example.com"), false, "no pages before the new notice is accepted");
+assert.equal(badgeText, "!", "the badge asks for the notice while pages are off");
+await send({ type: "pause" });
+assert.equal(uploads.at(-1)!.body.pageDetail, false, "uploads tell the report pages are off");
+storage.tracker.enabled = true;
 assert.equal(Object.values(storage.tracker.rows).some((r: any) => r.domain === "example.com"), true, "domain totals continue");
 assert.equal((await send({ type: "accept-page-detail", consent: false })).ok, false, "the notice must be ticked");
 assert.equal((await send({ type: "accept-page-detail", consent: true }, website)).rejected, true, "websites cannot accept the notice");
 assert.equal((await send({ type: "accept-page-detail", consent: true })).ok, true);
 await visit("https://example.com/private/page", "Private page", 10000);
 assert.equal(Object.values(storage.tracker.pages).some((p: any) => p.domain === "example.com" && p.path === "/private/page"), true, "pages are recorded once accepted");
+assert.equal(badgeText, "ON");
+await visit("https://outlook.office.com/mail/inbox/id/AAQkADAwATM0MDAAMS1iNTcwLWI2NTEtMDACLTAwCgAQAE", "Re: Secret subject", 10000);
+assert.equal(Object.values(storage.tracker.pages).some((p: any) => p.domain === "outlook.office.com" && p.path === "/mail/inbox" && p.title === ""), true, "Outlook is recorded by folder, without a title");
+assert.equal(JSON.stringify(storage.tracker).includes("Secret subject"), false, "Outlook subjects are never stored");
 await send({ type: "status" });
 assert.equal(pagesUpload().body.pages.every((p: any) => !("name" in p)), true);
+
+// Timeline: page stretches with their clicks and mouse time, then outside the browser and away.
+assert.equal(storage.tracker.consentVersion, core.CONSENT_VERSION, "accepting the notice accepts the timeline too");
+storage.tracker.timeline = []; storage.tracker.clickLog = [];
+const sentClicks = () => uploads.flatMap(u => u.body.clicks ?? []);
+const linkedinTime = () => Object.values(storage.tracker.rows).filter((r: any) => r.domain === "linkedin.com").reduce((n: number, r: any) => n + r.foregroundMs, 0);
+activeUrl = "https://www.linkedin.com/talent/search?keywords=secret"; activeTitle = "Recruiter search";
+const linkedin = { url: activeUrl, tab: { id: 10, incognito: false } };
+await send({ type: "status" });
+clock += 10000;
+const arrived = clock;
+await send({ type: "activity", clicks: 2, scrolls: 1, movementSeconds: 4, events: [
+  { at: clock - 1000, label: "  Send\n  InMail ", href: "https://www.linkedin.com/talent/profile/ABC123?trk=x#y" },
+  { at: 0, label: "", href: "" },
+] }, linkedin);
+focused = false; clock += 20000; await send({ type: "status" });
+clock += 30000; idleState = "idle"; await send({ type: "status" });
+clock += 30000; idleState = "active"; focused = true; await send({ type: "status" });
+const timeline = storage.tracker.timeline as any[];
+assert.deepEqual(timeline.map(s => [s.kind, s.domain, s.path, s.end - s.start]), [["page", "linkedin.com", "/talent/search", 30000], ["outside", "", "", 30000], ["away", "", "", 30000]], "one growing stretch per page, then outside, then away");
+assert.deepEqual([timeline[0].clicks, timeline[0].movementSeconds, timeline[0].title], [2, 4, "Recruiter search"], "clicks and mouse seconds land on the page stretch");
+assert.equal(linkedinTime(), 30000, "time outside the browser is not added to the website");
+assert.deepEqual(sentClicks().map((c: any) => [c.label, c.link, c.path]), [["Send InMail", "linkedin.com/talent/profile/ABC123", "/talent/search"], ["", "", "/talent/search"]], "clicks upload with clean labels and link paths");
+assert.equal(sentClicks()[1].at, arrived, "a click time from the page that is out of range becomes the time it arrived");
+assert.equal(storage.tracker.clickLog.length, 0, "uploaded clicks leave the browser");
+assert.equal(JSON.stringify(uploads).includes("keywords=secret") || JSON.stringify(uploads).includes("trk=x"), false, "search terms never leave the browser");
+await send({ type: "status" }); clock += 31000; await send({ type: "status" });
+assert.equal(uploads.flatMap(u => u.body.timeline ?? []).some((s: any) => s.kind === "away"), true, "the timeline is uploaded");
+activeUrl = "https://mail.google.com/mail/u/0/#inbox"; activeTitle = "Inbox";
+await send({ type: "status" }); clock += 5000;
+await send({ type: "activity", clicks: 1, scrolls: 0, movementSeconds: 0, events: [{ at: clock, label: "Salary review", href: "https://mail.google.com/mail/u/0/#inbox/abc" }] }, { url: activeUrl, tab: { id: 10, incognito: false } });
+assert.deepEqual(storage.tracker.clickLog.concat(sentClicks()).filter((c: any) => c.domain === "mail.google.com").map((c: any) => [c.label, c.link, c.path]), [["", "", ""]], "webmail clicks keep no label or link");
+storage.tracker.consentVersion = core.PAGE_CONSENT_VERSION; storage.tracker.timeline = [];
+clock += 5000; await send({ type: "status" });
+assert.equal(storage.tracker.timeline.length, 0, "no timeline before the new notice is accepted");
+assert.equal(badgeText, "!", "the badge asks for the new notice");
 
 // Per-page cap: past 200 pages in a domain-day, the rest fold into one row so totals still add up.
 const capped: any = core.newState(); capped.name = "x"; let t = Date.now();

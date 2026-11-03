@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import * as tracking from "../convex/tracking";
 import * as users from "../convex/users";
-import { canViewAll, validateTrackingRows, validatePageRows, trackingDay } from "../src/lib/tracking";
-import { pageOf } from "../career141-browser-tracker/core.js";
+import { canViewAll, categoryOf, summarize, dateRange, validateTrackingRows, validatePageRows, checkPageRow, validateTimeline, validateClicks, trackingDay } from "../src/lib/tracking";
+import { pageOf, titleAllowed } from "../career141-browser-tracker/core.js";
 
 // Run the real Convex handlers against an in-memory database.
 type Row = Record<string, any>;
@@ -19,7 +19,7 @@ const db = {
     const result = () => structuredClone(table(name).filter(r => predicates.every(p => p(r))));
     const query = {
       withIndex: (_: string, apply: (q: any) => unknown) => {
-        const q = { eq: (key: string, value: unknown) => { predicates.push(r => r[key] === value); return q; }, lt: (key: string, value: number) => { predicates.push(r => r[key] < value); return q; } };
+        const q = { eq: (key: string, value: unknown) => { predicates.push(r => r[key] === value); return q; }, lt: (key: string, value: number) => { predicates.push(r => r[key] < value); return q; }, gte: (key: string, value: unknown) => { predicates.push(r => r[key] >= (value as any)); return q; }, lte: (key: string, value: unknown) => { predicates.push(r => r[key] <= (value as any)); return q; } };
         apply(q); return query;
       }, collect: async () => result(), unique: async () => result()[0] ?? null, first: async () => result()[0] ?? null, take: async (count: number) => result().slice(0, count),
     };
@@ -72,15 +72,22 @@ const pageCases: [string, { domain: string; path: string } | null][] = [
   ["https://m.youtube.com/watch?v=abc123", { domain: "m.youtube.com", path: "/watch?v=abc123" }],
   ["https://www.linkedin.com/in/jane-doe-1a2b3c/?trk=public", { domain: "linkedin.com", path: "/in/jane-doe-1a2b3c/" }],
   ["https://www.google.com/search?q=private+thing", { domain: "google.com", path: "/search" }],
-  ["https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#heading=h.1", { domain: "docs.google.com", path: "/document/d/*/edit" }],
+  ["https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit#heading=h.1", { domain: "docs.google.com", path: "/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit" }],
+  ["https://docs.google.com/spreadsheets/d/1ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210/edit?gid=0#gid=0", { domain: "docs.google.com", path: "/spreadsheets/d/1ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210/edit" }],
+  ["https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345", { domain: "drive.google.com", path: "/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345" }],
+  ["https://www.linkedin.com/talent/profile/AEMAAABCDEFGHIJKLMNOP1234567890qrstuv?project=1", { domain: "linkedin.com", path: "/talent/profile/AEMAAABCDEFGHIJKLMNOP1234567890qrstuv" }],
+  ["https://outlook.office.com/mail/inbox/id/AAQkADAwATM0MDAAMS1iNTcwLWI2NTEtMDACLTAwCgAQAE", { domain: "outlook.office.com", path: "/mail/inbox" }],
+  ["https://outlook.office.com/mail/AAMkADAwATM0MDAAMS1iNTcwLWI2NTEtMDACLTAwCgAuAAA/id/AAQk1", { domain: "outlook.office.com", path: "/mail" }],
+  ["https://outlook.office.com/calendar/view/week", { domain: "outlook.office.com", path: "/calendar/view/week" }],
   ["https://example.com/reset/ABCDEFGHIJKLMNOPQRSTUVWXYZab12?token=x", { domain: "example.com", path: "/reset/*" }],
   ["https://news.example.com/a-very-long-article-title-about-things", { domain: "news.example.com", path: "/a-very-long-article-title-about-things" }],
   ["https://mail.google.com/mail/u/0/#inbox/FMfcg", null],
-  ["https://outlook.office.com/mail/", null],
   ["https://vault.bitwarden.com/", null],
   ["chrome://extensions", null], ["about:blank", null], ["not a url", null],
 ];
 for (const [url, expected] of pageCases) assert.deepEqual(pageOf(url), expected, url);
+assert.equal(titleAllowed("outlook.office.com"), false, "Outlook titles hold subjects");
+assert.equal(titleAllowed("linkedin.com"), true);
 
 // Page rows are re-checked on the server with the same rules.
 const goodPage = { ...row, domain: "youtube.com", path: "/watch?v=abc", title: "A video" };
@@ -90,8 +97,12 @@ assert.equal("userId" in validatePageRows([{ ...goodPage, userId: "x" }])[0], fa
 for (const bad of [
   { path: "/watch?v=abc#t=1" }, { path: "/watch?v=abc&list=PL1" }, { path: "watch" }, { path: "/a b" }, { path: "/" + "a".repeat(300) },
   { domain: "example.com", path: "/search?q=secret" }, { domain: "mail.google.com", path: "/mail/u/0/" }, { domain: "www.youtube.com" },
-  { path: "/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" }, { title: 5 }, { activeMs: 1 },
-]) assert.throws(() => validatePageRows([{ ...goodPage, ...bad }]), /page paths|page title|daily totals/, JSON.stringify(bad));
+  { path: "/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" }, { domain: "outlook.office.com", path: "/mail/inbox/id/x" }, { title: 5 }, { activeMs: 1 },
+]) {
+  assert.throws(() => checkPageRow({ ...goodPage, ...bad }), /page paths|page title|daily totals/, JSON.stringify(bad));
+  assert.deepEqual(validatePageRows([{ ...goodPage, ...bad }, goodPage]).map(p => p.path), [goodPage.path], "a bad page is dropped without blocking the rest");
+}
+assert.equal(validatePageRows([{ ...goodPage, domain: "outlook.office.com", path: "/mail/inbox", title: "Re: salary" }])[0].title, "", "Outlook titles are dropped on the server too");
 assert.throws(() => validatePageRows(Array.from({ length: 101 }, () => goodPage)), /at most 100/);
 
 // Pairing and uploads: identity comes from the pairing, retries never double count.
@@ -134,7 +145,10 @@ await uploadPages("ana-token", [page("/watch?v=a")]);
 assert.equal(table("trackingPages").length, 3, "replaying an upload adds no pages");
 await uploadPages("ana-token", [page("/watch?v=a", { foregroundMs: 1000, activeMs: 1000, idleMs: 0, lastSeen: now - 1000 })]);
 assert.equal(table("trackingPages").find(p => p.path === "/watch?v=a")!.foregroundMs, 600000, "a stale upload cannot roll a page back");
-await assert.rejects(() => uploadPages("ana-token", [page("/watch?v=a#frag")]), /page paths/);
+await uploadPages("ana-token", [page("/watch?v=a#frag")]);
+assert.equal(table("trackingPages").some(p => p.path.includes("#")), false, "a refused page is never stored");
+await track("upload", { tokenHash: "ana-token", rows: [], enabled: true, pageDetail: true });
+assert.equal((await track("report", { actorId: ana, date: row.date })).devices[0].pageDetail, true, "the report shows whether a browser shares pages");
 await track("pair", { actorId: ana, tokenHash: "ana-token-2" });
 await uploadPages("ana-token-2", [page("/watch?v=a", { foregroundMs: 60000, activeMs: 60000, idleMs: 0, title: "Video A (laptop)" })]);
 const list = await pagesOf(ana, ana);
@@ -151,6 +165,58 @@ assert.deepEqual((await pagesOf(ana, lee)).pages.map((p: Row) => p.path).sort(),
 assert.equal((await pagesOf(ana, ana, { domain: "example.com" })).total, 0, "other websites have their own lists");
 await assert.rejects(() => pagesOf(ana, ana, { date: "2020-01-01" }), /30 days/);
 await assert.rejects(() => pagesOf("nobody", ana), /unavailable/);
+
+// Timeline and clicks: re-checked, deduplicated, and readable only by the right people.
+const at = now - 60000, day = trackingDay(at);
+const seg = { date: day, start: at, end: at + 30000, kind: "page", domain: "linkedin.com", path: "/talent/search", title: "Search", activeMs: 30000, idleMs: 0, movementSeconds: 10, clicks: 2 };
+const outside = { ...seg, start: at + 30000, end: at + 60000, kind: "outside", domain: "", path: "", title: "", movementSeconds: 0, clicks: 0 };
+const click = { date: day, at: at + 1000, domain: "linkedin.com", path: "/talent/search", label: "Send\n  InMail", link: "linkedin.com/talent/profile/ABC123" };
+for (const bad of [{ kind: "app" }, { path: "/talent/search?keywords=x" }, { path: "/a#b" }, { activeMs: 1 }, { end: at - 1 }, { date: "2020-01-01" }, { kind: "outside" }, { movementSeconds: 1000 }])
+  assert.equal(validateTimeline([{ ...seg, ...bad }]).length, 0, JSON.stringify(bad));
+assert.equal(validateTimeline([{ ...outside, title: "x", domain: "" }])[0].title, "", "outside time has no title");
+assert.equal(validateTimeline([{ ...seg, domain: "mail.google.com", path: "", title: "Inbox" }])[0].title, "", "time-only sites have no title");
+assert.equal(validateTimeline([{ ...seg, domain: "mail.google.com", path: "/mail/u/0/" }]).length, 0, "webmail has no page");
+assert.equal(validateClicks([click])[0].label, "Send InMail");
+assert.equal(validateClicks([{ ...click, domain: "outlook.office.com", path: "/mail/inbox", link: "" }])[0].label, "", "Outlook clicks keep no label");
+for (const bad of [{ link: "linkedin.com/talent?q=secret" }, { link: "mail.google.com/mail/u/0/" }, { link: "nope" }, { domain: "mail.google.com", path: "" }, { path: "/a?b=c" }, { at: now + 3600000 }])
+  assert.equal(validateClicks([{ ...click, ...bad }]).length, 0, JSON.stringify(bad));
+assert.equal(validateClicks([{ ...click, domain: "mail.google.com", path: "", link: "" }])[0].label, "", "webmail clicks keep no label");
+const uploadTimeline = (tokenHash: string, timeline: Row[], clicks: Row[] = []) => track("upload", { tokenHash, rows: [], timeline, clicks, enabled: true });
+await uploadTimeline("ana-token", [seg, outside], [click]);
+await uploadTimeline("ana-token", [seg], [click]);
+assert.equal(table("trackingTimeline").length, 2, "a resent segment is updated, not added");
+assert.equal(table("trackingClicks").length, 1, "a resent click is stored once");
+await uploadTimeline("ana-token", [{ ...seg, end: at + 40000, activeMs: 40000, clicks: 3 }]);
+await uploadTimeline("ana-token", [seg]);
+assert.equal(table("trackingTimeline").find(s => s.start === at)!.end, at + 40000, "a segment grows and never rolls back");
+await uploadTimeline("lee-token", [{ ...seg, start: at + 5 , end: at + 30005 }], [{ ...click, at: at + 7 }]);
+const timelineOf = (actorId: string, userId?: string) => track("timeline", { actorId, date: day, ...(userId ? { userId } : {}) });
+const anaLog = await timelineOf(ana);
+assert.deepEqual(anaLog.segments.map((s: Row) => s.kind), ["outside", "page"], "newest first");
+assert.equal("deviceId" in anaLog.segments[0] || "userId" in anaLog.clicks[0], false);
+assert.equal((await timelineOf(ana, lee)).segments.length, 2, "a user asking for someone else gets only their own");
+assert.equal((await timelineOf(lee, ana)).clicks.length, 1, "a lead can read anyone's log");
+assert.equal((await timelineOf(admin, lee)).segments.length, 1);
+await assert.rejects(() => timelineOf(admin), /Choose a person/);
+
+// Analytics: worked = active time in and out of the browser; away = idle time.
+const analyticsOf = (actorId: string, userId?: string) => track("analytics", { actorId, from: day, to: day, ...(userId ? { userId } : {}) });
+const anaDay = (await analyticsOf(ana)).days[0];
+assert.deepEqual([anaDay.workedMs, anaDay.insideMs, anaDay.outsideMs, anaDay.awayMs, anaDay.hasTimeline], [70000, 40000, 30000, 0, true]);
+assert.equal((await analyticsOf(ana, lee)).days[0].insideMs, 40000, "a user asking for someone else gets only their own");
+assert.equal((await analyticsOf(lee, ana)).days[0].outsideMs, 30000, "a lead can read anyone's analytics");
+await assert.rejects(() => analyticsOf(admin), /Choose a person/);
+await assert.rejects(() => track("analytics", { actorId: admin, userId: ana, from: day, to: "2020-01-01" }), /30 days/);
+assert.deepEqual([categoryOf("linkedin.com"), categoryOf("www.uk.linkedin.com"), categoryOf("mail.google.com"), categoryOf("google.com"), categoryOf("example.org")], ["Recruiting", "Recruiting", "Email", "Other", "Other"]);
+assert.deepEqual(dateRange("2026-01-30", "2026-02-02"), ["2026-01-30", "2026-01-31", "2026-02-01", "2026-02-02"]);
+const base = { foregroundMs: 0, activeMs: 0, idleMs: 0, clicks: 0, scrolls: 0, movementSeconds: 0, lastSeen: 0 };
+const summary = summarize(
+  [{ ...base, date: "2026-02-01", domain: "linkedin.com", foregroundMs: 9000, activeMs: 6000, idleMs: 3000, clicks: 4 }, { ...base, date: "2026-02-02", domain: "www.youtube.com", foregroundMs: 5000, activeMs: 5000, scrolls: 7 }, { ...base, date: "2026-02-02", domain: "linkedin.com", foregroundMs: 1000, activeMs: 1000 }],
+  [{ date: "2026-02-01", kind: "page", start: 0, end: 9000, activeMs: 6000, idleMs: 3000 }, { date: "2026-02-01", kind: "outside", start: 9000, end: 11000, activeMs: 2000, idleMs: 0 }, { date: "2026-02-01", kind: "away", start: 11000, end: 15000, activeMs: 0, idleMs: 4000 }],
+  ["2026-02-01", "2026-02-02"]);
+assert.deepEqual(summary.days.map(d => [d.workedMs, d.insideMs, d.outsideMs, d.awayMs, d.hasTimeline]), [[8000, 9000, 2000, 7000, true], [6000, 6000, 0, 0, false]], "a day without a timeline falls back to browser rows");
+assert.deepEqual(summary.domains.map(d => [d.domain, d.category, d.foregroundMs]), [["linkedin.com", "Recruiting", 10000], ["www.youtube.com", "Entertainment", 5000]], "domains add up across days");
+assert.equal(summary.days[1].scrolls, 7);
 
 // Deactivation and revocation stop uploads and reports.
 const anaRow = table("users").find(u => u._id === ana)!;
@@ -176,6 +242,8 @@ assert.equal(table("trackingDevices").some(d => d.userId === lee), false, "their
 assert.equal(table("trackingRows").some(r => r.userId === ana), true, "other users keep their data");
 assert.equal(table("trackingPages").some(p => p.userId === lee), false, "their pages are deleted");
 assert.equal(table("trackingPages").some(p => p.userId === ana), true, "other users keep their pages");
+assert.equal(table("trackingTimeline").some(s => s.userId === lee) || table("trackingClicks").some(c => c.userId === lee), false, "their timeline and clicks are deleted");
+assert.equal(table("trackingTimeline").some(s => s.userId === ana), true, "other users keep their timeline");
 assert.equal((await upload("lee-token", [row])).ok, false, "a removed user's browser cannot upload");
 assert.equal(await account("lookupByEmail", { email: "lee@career141.com" }), null);
 assert.deepEqual(await remove(admin, "lee@career141.com"), { done: true }, "removing twice is harmless");
@@ -187,4 +255,8 @@ assert.equal(table("trackingRows").some(r => r._id === "expired"), false);
 table("trackingPages").push({ ...page("/watch?v=old"), _id: "expiredPage", userId: ana, lastSeen: now - 31 * 86400000 });
 await track("purgeExpired", {});
 assert.equal(table("trackingPages").some(p => p._id === "expiredPage"), false, "old pages are purged too");
+table("trackingTimeline").push({ ...seg, _id: "oldSegment", end: now - 31 * 86400000 });
+table("trackingClicks").push({ ...click, _id: "oldClick", at: now - 31 * 86400000 });
+await track("purgeExpired", {});
+assert.equal(table("trackingTimeline").some(s => s._id === "oldSegment") || table("trackingClicks").some(c => c._id === "oldClick"), false, "old timeline and clicks are purged");
 console.log("Tracking backend: roles, validation, pairing, deduplication, report access, revocation and retention passed.");
