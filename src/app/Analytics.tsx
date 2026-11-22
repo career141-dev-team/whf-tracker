@@ -36,9 +36,9 @@ function Pie({ title, slices, format, selected, onSelect }: { title: string; sli
 }
 
 /** Stacked columns, one per day. The table below repeats the numbers for screen readers. */
-function Columns({ title, days, series, format }: { title: string; days: string[]; series: Slice[][]; format: (v: number) => string }) {
+export function Columns({ title, days, series, format, wide = true }: { title: string; days: string[]; series: Slice[][]; format: (v: number) => string; wide?: boolean }) {
   const max = Math.max(1, ...series.map(day => day.reduce((sum, s) => sum + s.value, 0)));
-  return <figure className="chart wide">
+  return <figure className={wide ? "chart wide" : "chart"}>
     <figcaption>{title}</figcaption>
     <div className="columns" aria-hidden="true">{series.map((day, i) => <div key={days[i]} className="column" title={`${days[i]}\n${day.map(s => `${s.label}: ${format(s.value)}`).join("\n")}`}>
       <div className="stack">{day.map(s => <span key={s.label} style={{ height: `${s.value / max * 100}%`, background: s.color }} />)}</div>
@@ -77,18 +77,18 @@ export function Analytics({ date, userId, refreshed }: { date: string; userId: s
   if (error) return <div className="analytics">{spans}<p role="alert" className="alert">{error}</p></div>;
   if (!data) return <div className="analytics">{spans}<p className="soft">Loading analytics…</p></div>;
 
-  const sum = (field: "workedMs" | "insideMs" | "outsideMs" | "awayMs" | "clicks") => data.days.reduce((total, d) => total + d[field], 0);
+  const sum = (field: "workedMs" | "insideMs" | "outsideMs" | "awayMs" | "clicks" | "taMs" | "recruitingMs") => data.days.reduce((total, d) => total + d[field], 0);
   const timeline = data.days.some(d => d.hasTimeline);
   const byCategory = CATEGORY_NAMES.map(label => ({ label, color: colorOf(label), value: data.domains.filter(d => d.category === label).reduce((total, d) => total + d.foregroundMs, 0) })).filter(s => s.value);
   const sites = data.domains.filter(d => !category || d.category === category).slice(0, 10);
   const topSite = Math.max(1, ...sites.map(s => s.foregroundMs));
   const days = data.days.map(d => d.date);
   const cards = [["Worked", hours(sum("workedMs")), "Keyboard or mouse in use, in the browser or another app."], ["Inside browser", hours(sum("insideMs")), "Time on websites."],
-    ["Outside browser", timeline ? hours(sum("outsideMs")) : "—", "Working in another app."], ["Away from keyboard", timeline ? hours(sum("awayMs")) : "—", "No keyboard or mouse use for a minute, or screen locked."], ["Clicks", sum("clicks").toLocaleString(), "Mouse clicks on websites."]];
+    ["Outside browser", timeline ? hours(sum("outsideMs")) : "—", "Working in another app."], ["Away from keyboard", timeline ? hours(sum("awayMs")) : "—", "No keyboard or mouse use for 10 minutes, or screen locked."], ["TA System", hours(sum("taMs")), "Time on the TA System."], ["Recruiting sites", hours(sum("recruitingMs")), "Time on recruiting websites such as LinkedIn and Indeed."], ["Clicks", sum("clicks").toLocaleString(), "Mouse clicks on websites."]];
 
   return <div className="analytics">
     {spans}
-    <div className="cards five">{cards.map(([label, value, hint]) => <div className="card" key={label}><span className="soft" title={hint}>{label}</span><strong>{value}</strong></div>)}</div>
+    <div className="cards seven">{cards.map(([label, value, hint]) => <div className="card" key={label}><span className="soft" title={hint}>{label}</span><strong>{value}</strong></div>)}</div>
     {!timeline && <p className="faint">Outside-browser and away time need the latest notice accepted in the extension.</p>}
     <div className="charts">
       {timeline && <Pie title="Where the time went" format={duration} slices={[
@@ -110,6 +110,9 @@ export function Analytics({ date, userId, refreshed }: { date: string; userId: s
           { label: "Worked in browser", value: d.workedMs - d.outsideMs, color: "var(--c1)" },
           { label: "Worked outside browser", value: d.outsideMs, color: "var(--c3)" },
           { label: "Away from keyboard", value: d.awayMs, color: "var(--c9)" }])} />
+        <Columns title="TA System & recruiting sites per day" days={days} format={duration} series={data.days.map(d => [
+          { label: "TA System", value: d.taMs, color: "var(--c2)" },
+          { label: "Recruiting sites", value: d.recruitingMs, color: "var(--c4)" }])} />
         <Columns title="Clicks per day" days={days} format={v => v.toLocaleString()} series={data.days.map(d => [{ label: "Clicks", value: d.clicks, color: "var(--c2)" }])} />
         <Columns title="Scrolls per day" days={days} format={v => v.toLocaleString()} series={data.days.map(d => [{ label: "Scrolls", value: d.scrolls, color: "var(--c4)" }])} />
         <Columns title="Mouse moving per day" days={days} format={v => duration(v * 1000)} series={data.days.map(d => [{ label: "Mouse moving", value: d.movementSeconds, color: "var(--c5)" }])} />

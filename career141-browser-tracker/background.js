@@ -3,6 +3,27 @@ import { newState, domainOf, dayKey, settle, prune, pageOf, cleanTitle, pageRow,
 let queue = Promise.resolve();
 let lastUploadAttempt = 0;
 let signingIn = false;
+// Safari and Firefox let people withhold access to websites; without it no tab address is visible and nothing is tracked.
+const ALL_SITES = { origins: ['http://*/*', 'https://*/*'] };
+let hostAccess = true;
+// Safari has no idle API, so the last keyboard or mouse use a website reported stands in for it.
+let lastInputAt = 0;
+// Away only after 10 minutes with no keyboard or mouse: calls and reading leave the laptop untouched for a while.
+const IDLE_SECONDS = 600;
+
+// Browser and system, so the report can tell one person's browsers apart.
+function clientName() {
+  const ua = globalThis.navigator?.userAgent ?? '';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const os = /Macintosh|Mac OS X/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /CrOS/.test(ua) ? 'ChromeOS' : /Linux/.test(ua) ? 'Linux' : '';
+  return os ? `${browser} · ${os}` : browser;
+}
+const CLIENT = clientName();
+
+async function idleState(now) {
+  if (chrome.idle) return chrome.idle.queryState(IDLE_SECONDS);
+  return now - lastInputAt < IDLE_SECONDS * 1000 ? 'active' : 'idle';
+}
 
 async function signIn(message) {
   if (message.consent !== true) throw new Error('Accept the tracking notice before starting.');
@@ -61,7 +82,7 @@ function systemOrigin(value) {
 async function upload(pairing, rows, enabled, pages = [], pageDetail = false, timeline = {}) {
   const response = await fetch(`${pairing.origin}/api/track/upload`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pairing.token}` },
-    body: JSON.stringify({ rows, pages, enabled, pageDetail, ...timeline }), signal: AbortSignal.timeout(10000), credentials: 'omit', redirect: 'error'
+    body: JSON.stringify({ rows, pages, enabled, pageDetail, client: CLIENT, hostAccess, ...timeline }), signal: AbortSignal.timeout(10000), credentials: 'omit', redirect: 'error'
   });
   const data = await response.json();
   if (!response.ok || !data.ok) {
@@ -69,6 +90,8 @@ async function upload(pairing, rows, enabled, pages = [], pageDetail = false, ti
     error.status = response.status;
     throw error;
   }
+  // The server drops activity stamped over a minute ahead of its clock, so the popup warns about a wrong clock.
+  if (Number.isSafeInteger(data.now)) pairing.clockSkewMs = data.now - Date.now();
   return data;
 }
 
@@ -163,10 +186,10 @@ async function selected() {
 
 async function badge(state) {
   // Tracking without the page notice accepted sends totals only, so it asks for attention.
-  const needsNotice = state.enabled && state.consentVersion < CONSENT_VERSION;
+  const needsNotice = state.enabled && (state.consentVersion < CONSENT_VERSION || !hostAccess);
   await chrome.action.setBadgeText({ text: needsNotice ? '!' : state.enabled ? 'ON' : '' });
   await chrome.action.setBadgeBackgroundColor({ color: needsNotice ? '#b35c00' : '#157347' });
-  await chrome.action.setTitle({ title: needsNotice ? 'TA tracking ON — open to accept the new tracking notice' : state.enabled ? 'TA tracking ON — click to pause' : 'TA tracking paused' });
+  await chrome.action.setTitle({ title: needsNotice ? !hostAccess ? 'TA tracking ON — open to allow access to websites' : 'TA tracking ON — open to accept the new tracking notice' : state.enabled ? 'TA tracking ON — click to pause' : 'TA tracking paused' });
 }
 
 async function checkpoint(command, sender) {
@@ -174,6 +197,8 @@ async function checkpoint(command, sender) {
   const now = Date.now();
   settle(state, now);
   prune(state, now);
+  try { hostAccess = await chrome.permissions?.contains(ALL_SITES) ?? true; } catch { hostAccess = true; }
+  if (command?.type === 'activity' && (command.clicks > 0 || command.scrolls > 0 || command.movementSeconds > 0 || command.typed === true)) lastInputAt = now;
   let tab = await selected();
 
   if (command?.type === 'start') {
@@ -192,7 +217,7 @@ async function checkpoint(command, sender) {
     Object.assign(state, newState());
   }
 
-  const idle = await chrome.idle.queryState(60);
+  const idle = await idleState(now);
   if (state.enabled && tab) {
     // Page and title are kept only under the current notice; the full URL is never stored.
     const page = state.consentVersion >= PAGE_CONSENT_VERSION ? pageOf(tab.url) : null;
@@ -229,12 +254,14 @@ async function checkpoint(command, sender) {
         if (state.clickLog.length > MAX_CLICK_LOG) state.clickLog.splice(0, state.clickLog.length - MAX_CLICK_LOG);
       }
     }
-  } else if (state.enabled && tab === false && state.consentVersion >= CONSENT_VERSION) {
+  } else if (state.enabled && tab === false && state.consentVersion >= CONSENT_VERSION && chrome.idle) {
+    // Without an idle API (Safari) use outside the browser cannot be told from being away, so that time is left out.
     state.cursor = { at: now, active: idle === 'active' };
   }
   state.updatedAt = now;
   await chrome.storage.local.set({ tracker: state });
-  await badge(state);
+  // Some browsers support the badge only in part; a failure there must not stop saving and uploading.
+  await badge(state).catch(() => {});
   await sync(state, command?.type === 'start' || command?.type === 'pause');
   return state;
 }
@@ -250,11 +277,11 @@ chrome.tabs.onUpdated.addListener((_id, change) => {
 });
 chrome.tabs.onRemoved.addListener(tick);
 chrome.windows.onFocusChanged.addListener(tick);
-chrome.idle.onStateChanged.addListener(tick);
+chrome.idle?.onStateChanged.addListener(tick);
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'checkpoint') tick(); });
 
 async function initialize() {
-  await chrome.idle.setDetectionInterval(60);
+  await chrome.idle?.setDetectionInterval(IDLE_SECONDS);
   await chrome.alarms.create('checkpoint', { periodInMinutes: 0.5 });
   // Across browser restarts the previous foreground state is unknown.
   const state = await read();

@@ -1,7 +1,9 @@
 // The page rules live in the extension; the server re-checks everything it receives with the same code.
-import { pageOf, titleAllowed, cleanLabel } from "../../career141-browser-tracker/core.js";
+import { pageOf, titleAllowed, cleanLabel, TA_DOMAINS } from "../../career141-browser-tracker/core.js";
+export { TA_DOMAINS };
 
-export const TRACKING_RETENTION_MS = 30 * 86400000;
+// Today plus 30 full past days, so the oldest day shown is never partly deleted.
+export const TRACKING_RETENTION_MS = 31 * 86400000;
 export type Role = "admin" | "lead" | "user";
 /** Admins and leads see everyone; a user sees only their own activity. */
 export const canViewAll = (role: string) => role === "admin" || role === "lead";
@@ -21,7 +23,8 @@ export interface TrackingPageRow extends TrackingRow { path: string; title: stri
 export interface TrackingReportRow extends TrackingRow { userId: string; name: string }
 export interface TrackingReport {
   rows: TrackingReportRow[];
-  devices: { userId: string; lastSyncAt: number; enabled: boolean; pageDetail: boolean }[];
+  /** `client` is the browser and system ("Safari · macOS"); `hostAccess` false means the browser blocks the extension from seeing websites. */
+  devices: { userId: string; lastSyncAt: number; enabled: boolean; pageDetail: boolean; client: string; hostAccess: boolean }[];
 }
 export type TimelineKind = "page" | "outside" | "away";
 /** One stretch of time: on one page, outside the browser, or away. */
@@ -29,13 +32,34 @@ export interface TimelineSegment {
   date: string; start: number; end: number; kind: TimelineKind;
   domain: string; path: string; title: string;
   activeMs: number; idleMs: number; movementSeconds: number; clicks: number;
+  /** Which browser sent it, on reads only. */
+  client?: string;
 }
 /** One click: where, and the clicked link or button label. `link` is the destination as domain + path. */
-export interface ClickEvent { date: string; at: number; domain: string; path: string; label: string; link: string }
-export interface Timeline { segments: TimelineSegment[]; clicks: ClickEvent[] }
+export interface ClickEvent { date: string; at: number; domain: string; path: string; label: string; link: string; client?: string }
+/** One page of the log, newest first. `next` is the `before` cursor for the following page, null at the end. */
+export interface Timeline { segments: TimelineSegment[]; clicks: ClickEvent[]; next: number | null }
 export interface PageList {
   pages: (Omit<TrackingPageRow, "date" | "domain" | "lastSeen">)[];
   total: number;
+}
+
+/** One TA System opening's pages for a day, merged across browsers. */
+export interface JobPage { domain: string; path: string; foregroundMs: number; activeMs: number; clicks: number }
+
+/** Browser and system label an extension sends, such as "Safari · macOS". Anything else is ignored. */
+export const validClient = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9 ·.()-]{1,40}$/.test(value);
+
+const SHORT = new Set(["hh", "jd", "eod"]);
+const readable = (part: string) => part.length >= 20 ? `${part.slice(0, 6)}…` : SHORT.has(part) ? part.toUpperCase() : part.charAt(0).toUpperCase() + part.slice(1).replaceAll("-", " ");
+/**
+ * The TA System opening a page belongs to, and a readable name for the page inside it:
+ * `/openings/:id/**`, `/review/:id` and `/strategy/:id`. Null for pages outside a job. An id of `*` came from an older extension that masked it.
+ */
+export function taJob(path: string): { job: string; section: string } | null {
+  const [top, job, ...rest] = path.split("?")[0].split("/").filter(Boolean);
+  if (!job || !(top === "openings" && job !== "new" || top === "review" || top === "strategy" && job !== "manage")) return null;
+  return { job, section: top !== "openings" ? readable(top) : rest.length ? rest.map(readable).join(" › ") : "Overview" };
 }
 
 export const duration = (ms: number) => `${Math.floor(ms / 3600000)}h ${Math.floor(ms / 60000) % 60}m ${Math.floor(ms / 1000) % 60}s`;
@@ -44,7 +68,7 @@ export function trackingDay(time = Date.now()) {
 }
 export function validTrackingDate(value: string, now = Date.now()) {
   const start = Date.parse(`${value}T00:00:00+05:30`);
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(start) && trackingDay(start) === value && value <= trackingDay(now) && start + 86400000 > now - TRACKING_RETENTION_MS;
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(start) && trackingDay(start) === value && value <= trackingDay(now) && start > now - TRACKING_RETENTION_MS;
 }
 
 const FIELDS = ["foregroundMs", "activeMs", "idleMs", "clicks", "scrolls", "movementSeconds", "lastSeen"] as const;
@@ -153,8 +177,13 @@ export function categoryOf(domain: string) {
 export interface DaySummary {
   date: string; workedMs: number; insideMs: number; outsideMs: number; awayMs: number;
   clicks: number; scrolls: number; movementSeconds: number; hasTimeline: boolean;
+  /** Website time on the TA System, and on recruiting websites (the "Recruiting" category). */
+  taMs: number; recruitingMs: number;
 }
 export interface Analytics { days: DaySummary[]; domains: { domain: string; category: string; foregroundMs: number; activeMs: number; clicks: number }[] }
+/** Every active person's days for a range, for the team dashboard. */
+export interface Team { people: { userId: string; name: string; days: DaySummary[] }[] }
+export const isTaDomain = (domain: string) => TA_DOMAINS.some(ta => domain === ta || domain.endsWith(`.${ta}`));
 
 /** Every date from `from` to `to`, inclusive. Colombo has no DST, so a day is always 24h. */
 export function dateRange(from: string, to: string) {
@@ -163,11 +192,35 @@ export function dateRange(from: string, to: string) {
   return dates;
 }
 
+type Span = Pick<TimelineSegment, "date" | "kind" | "start" | "end" | "activeMs" | "idleMs">;
+const RANK = { page: 3, outside: 2, away: 1 };
+/**
+ * Two browsers log the same minutes: while someone works in browser B, browser A logs "outside".
+ * Each moment counts once, as the best kind any browser saw (page > outside > away), with that segment's share of active time.
+ */
+export function mergeSegments(segments: Span[]): Span[] {
+  const sorted = segments.filter(s => s.end > s.start).sort((a, b) => a.start - b.start);
+  const cuts = [...new Set(sorted.flatMap(s => [s.start, s.end]))].sort((a, b) => a - b);
+  const ratio = (s: Span) => s.activeMs / (s.end - s.start);
+  const merged: Span[] = [];
+  let open: Span[] = [], next = 0;
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const a = cuts[i], b = cuts[i + 1];
+    while (next < sorted.length && sorted[next].start <= a) open.push(sorted[next++]);
+    open = open.filter(s => s.end > a);
+    if (!open.length) continue;
+    const best = open.reduce((x, y) => RANK[y.kind] > RANK[x.kind] || RANK[y.kind] === RANK[x.kind] && ratio(y) > ratio(x) ? y : x);
+    const activeMs = Math.round((b - a) * ratio(best));
+    merged.push({ date: best.date, kind: best.kind, start: a, end: b, activeMs, idleMs: b - a - activeMs });
+  }
+  return merged;
+}
+
 /** Worked = active time on pages and in other apps; away = idle time anywhere. Days without a timeline fall back to browser rows. */
-export function summarize(rows: TrackingRow[], segments: Pick<TimelineSegment, "date" | "kind" | "start" | "end" | "activeMs" | "idleMs">[], dates: string[]): Analytics {
-  const days = new Map(dates.map(date => [date, { date, workedMs: 0, insideMs: 0, outsideMs: 0, awayMs: 0, clicks: 0, scrolls: 0, movementSeconds: 0, hasTimeline: false }]));
+export function summarize(rows: TrackingRow[], segments: Span[], dates: string[]): Analytics {
+  const days = new Map(dates.map(date => [date, { date, workedMs: 0, insideMs: 0, outsideMs: 0, awayMs: 0, clicks: 0, scrolls: 0, movementSeconds: 0, hasTimeline: false, taMs: 0, recruitingMs: 0 }]));
   const domains = new Map<string, Analytics["domains"][number]>();
-  for (const s of segments) {
+  for (const s of mergeSegments(segments)) {
     const day = days.get(s.date);
     if (!day) continue;
     day.hasTimeline = true;
@@ -181,6 +234,8 @@ export function summarize(rows: TrackingRow[], segments: Pick<TimelineSegment, "
     if (!day) continue;
     day.clicks += row.clicks; day.scrolls += row.scrolls; day.movementSeconds += row.movementSeconds;
     const site = domains.get(row.domain) ?? { domain: row.domain, category: categoryOf(row.domain), foregroundMs: 0, activeMs: 0, clicks: 0 };
+    if (isTaDomain(row.domain)) day.taMs += row.foregroundMs;
+    if (site.category === "Recruiting") day.recruitingMs += row.foregroundMs;
     site.foregroundMs += row.foregroundMs; site.activeMs += row.activeMs; site.clicks += row.clicks;
     domains.set(row.domain, site);
   }

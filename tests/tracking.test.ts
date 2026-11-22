@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as tracking from "../convex/tracking";
 import * as users from "../convex/users";
-import { canViewAll, categoryOf, summarize, dateRange, validateTrackingRows, validatePageRows, checkPageRow, validateTimeline, validateClicks, trackingDay } from "../src/lib/tracking";
+import { canViewAll, categoryOf, summarize, mergeSegments, taJob, validClient, dateRange, validateTrackingRows, validatePageRows, checkPageRow, validateTimeline, validateClicks, trackingDay, validTrackingDate } from "../src/lib/tracking";
 import { pageOf, titleAllowed } from "../career141-browser-tracker/core.js";
 
 // Run the real Convex handlers against an in-memory database.
@@ -16,17 +16,21 @@ const db = {
   delete: async (id: string) => { for (const rows of tables.values()) { const i = rows.findIndex(r => r._id === id); if (i >= 0) rows.splice(i, 1); } },
   query: (name: string) => {
     const predicates: ((row: Row) => boolean)[] = [];
-    const result = () => structuredClone(table(name).filter(r => predicates.every(p => p(r))));
+    // A range on an index field is the field rows come sorted by, as in Convex.
+    let sortKey = "", desc = false;
+    const sorted = (rows: Row[]) => sortKey ? rows.sort((a, b) => (a[sortKey] - b[sortKey]) * (desc ? -1 : 1)) : desc ? rows.reverse() : rows;
+    const result = () => structuredClone(sorted(table(name).filter(r => predicates.every(p => p(r)))));
     const query = {
       withIndex: (_: string, apply: (q: any) => unknown) => {
-        const q = { eq: (key: string, value: unknown) => { predicates.push(r => r[key] === value); return q; }, lt: (key: string, value: number) => { predicates.push(r => r[key] < value); return q; }, gte: (key: string, value: unknown) => { predicates.push(r => r[key] >= (value as any)); return q; }, lte: (key: string, value: unknown) => { predicates.push(r => r[key] <= (value as any)); return q; } };
+        const q = { eq: (key: string, value: unknown) => { predicates.push(r => r[key] === value); return q; }, lt: (key: string, value: number) => { sortKey = key; predicates.push(r => r[key] < value); return q; }, gte: (key: string, value: unknown) => { if (typeof value === "number") sortKey = key; predicates.push(r => r[key] >= (value as any)); return q; }, lte: (key: string, value: unknown) => { predicates.push(r => r[key] <= (value as any)); return q; } };
         apply(q); return query;
-      }, collect: async () => result(), unique: async () => result()[0] ?? null, first: async () => result()[0] ?? null, take: async (count: number) => result().slice(0, count),
+      }, order: (direction: string) => { desc = direction === "desc"; return query; }, collect: async () => result(), unique: async () => result()[0] ?? null, first: async () => result()[0] ?? null, take: async (count: number) => result().slice(0, count),
     };
     return query;
   },
 };
-const ctx = { db };
+const scheduled: unknown[][] = [];
+const ctx = { db, scheduler: { runAfter: async (...args: unknown[]) => { scheduled.push(args); } } };
 const run = (mod: any, name: string, args: Row) => mod[name]._handler(ctx, args);
 const track = (name: keyof typeof tracking, args: Row) => run(tracking, name, args);
 const account = (name: keyof typeof users, args: Row) => run(users, name, args);
@@ -166,6 +170,24 @@ assert.equal((await pagesOf(ana, ana, { domain: "example.com" })).total, 0, "oth
 await assert.rejects(() => pagesOf(ana, ana, { date: "2020-01-01" }), /30 days/);
 await assert.rejects(() => pagesOf("nobody", ana), /unavailable/);
 
+// TA System jobs: both TA domains, merged across a person's browsers, readable only by the right people.
+const opening = "k57abcdefghjkmnpqrstvwxyz0123456";
+const taPage = (path: string, over: Row = {}) => page(path, { domain: "ta-system.career141.com", title: "Career141 — Talent Acquisition", ...over });
+await uploadPages("ana-token", [taPage(`/openings/${opening}/pipeline/shortlisted`), taPage(`/openings/${opening}/jd`), taPage("/database", { domain: "aura.career141.com" })]);
+await uploadPages("ana-token-2", [taPage(`/openings/${opening}/pipeline/shortlisted`, { foregroundMs: 60000, activeMs: 60000, idleMs: 0 })]);
+const jobsOf = (actorId: string, userId?: string) => track("jobs", { actorId, date: row.date, ...(userId ? { userId } : {}) });
+const anaJobs = await jobsOf(admin, ana);
+assert.deepEqual(anaJobs.map((p: Row) => [p.domain, p.path, p.foregroundMs]).sort(), [["aura.career141.com", "/database", 600000], ["ta-system.career141.com", `/openings/${opening}/jd`, 600000], ["ta-system.career141.com", `/openings/${opening}/pipeline/shortlisted`, 660000]], "TA pages only, merged across browsers");
+assert.equal((await jobsOf(ana, lee)).length, 3, "a user asking for someone else gets only their own");
+await assert.rejects(() => jobsOf(admin), /Choose a person/);
+
+// Browser names and website access reach the report; an invalid name is ignored.
+await track("upload", { tokenHash: "ana-token", rows: [], enabled: true, client: "Chrome · Windows" });
+await track("upload", { tokenHash: "ana-token-2", rows: [], enabled: true, client: "Chrome · Windows", hostAccess: false });
+await track("upload", { tokenHash: "ana-token-2", rows: [], enabled: true, client: "<script>", hostAccess: false });
+assert.deepEqual((await track("report", { actorId: ana, date: row.date })).devices.map((d: Row) => [d.client, d.hostAccess]), [["Chrome · Windows", true], ["Chrome · Windows", false]]);
+assert.equal(typeof (await upload("ana-token", [])).now, "number", "uploads return the server clock");
+
 // Timeline and clicks: re-checked, deduplicated, and readable only by the right people.
 const at = now - 60000, day = trackingDay(at);
 const seg = { date: day, start: at, end: at + 30000, kind: "page", domain: "linkedin.com", path: "/talent/search", title: "Search", activeMs: 30000, idleMs: 0, movementSeconds: 10, clicks: 2 };
@@ -202,10 +224,16 @@ await assert.rejects(() => timelineOf(admin), /Choose a person/);
 // Analytics: worked = active time in and out of the browser; away = idle time.
 const analyticsOf = (actorId: string, userId?: string) => track("analytics", { actorId, from: day, to: day, ...(userId ? { userId } : {}) });
 const anaDay = (await analyticsOf(ana)).days[0];
-assert.deepEqual([anaDay.workedMs, anaDay.insideMs, anaDay.outsideMs, anaDay.awayMs, anaDay.hasTimeline], [70000, 40000, 30000, 0, true]);
+// The page stretch grew into the outside one (30–40s): that overlap counts once, as page time.
+assert.deepEqual([anaDay.workedMs, anaDay.insideMs, anaDay.outsideMs, anaDay.awayMs, anaDay.hasTimeline], [60000, 40000, 20000, 0, true]);
 assert.equal((await analyticsOf(ana, lee)).days[0].insideMs, 40000, "a user asking for someone else gets only their own");
-assert.equal((await analyticsOf(lee, ana)).days[0].outsideMs, 30000, "a lead can read anyone's analytics");
+assert.equal((await analyticsOf(lee, ana)).days[0].outsideMs, 20000, "a lead can read anyone's analytics");
 await assert.rejects(() => analyticsOf(admin), /Choose a person/);
+const teamOf = (actorId: string) => track("team", { actorId, from: day, to: day });
+const teamAna = (await teamOf(admin)).people.find((p: any) => p.userId === ana);
+assert.equal(teamAna.days[0].workedMs, anaDay.workedMs, "the team dashboard shows the same numbers as one person's analytics");
+assert.equal((await teamOf(lee)).people.length, (await teamOf(admin)).people.length, "a lead sees everyone");
+await assert.rejects(() => teamOf(ana), /admins and leads/, "a plain user cannot see the team");
 await assert.rejects(() => track("analytics", { actorId: admin, userId: ana, from: day, to: "2020-01-01" }), /30 days/);
 assert.deepEqual([categoryOf("linkedin.com"), categoryOf("www.uk.linkedin.com"), categoryOf("mail.google.com"), categoryOf("google.com"), categoryOf("example.org")], ["Recruiting", "Recruiting", "Email", "Other", "Other"]);
 assert.deepEqual(dateRange("2026-01-30", "2026-02-02"), ["2026-01-30", "2026-01-31", "2026-02-01", "2026-02-02"]);
@@ -217,6 +245,41 @@ const summary = summarize(
 assert.deepEqual(summary.days.map(d => [d.workedMs, d.insideMs, d.outsideMs, d.awayMs, d.hasTimeline]), [[8000, 9000, 2000, 7000, true], [6000, 6000, 0, 0, false]], "a day without a timeline falls back to browser rows");
 assert.deepEqual(summary.domains.map(d => [d.domain, d.category, d.foregroundMs]), [["linkedin.com", "Recruiting", 10000], ["www.youtube.com", "Entertainment", 5000]], "domains add up across days");
 assert.equal(summary.days[1].scrolls, 7);
+const ta = summarize([{ ...base, date: "2026-02-01", domain: "ta-system.career141.com", foregroundMs: 3000, activeMs: 3000 }, { ...base, date: "2026-02-01", domain: "x.aura.career141.com", foregroundMs: 1000, activeMs: 1000 }, { ...base, date: "2026-02-01", domain: "career141.com", foregroundMs: 500, activeMs: 500 }, { ...base, date: "2026-02-01", domain: "uk.linkedin.com", foregroundMs: 2000, activeMs: 2000 }], [], ["2026-02-01"]).days[0];
+assert.deepEqual([ta.taMs, ta.recruitingMs], [4000, 2000], "TA System counts its subdomains but not the main career141.com site; recruiting counts subdomains");
+
+// Two browsers: while one is on a page the other logs outside, and both can log the same outside or away minutes.
+const span = (kind: string, start: number, end: number, activeMs = end - start) => ({ date: "2026-02-01", kind, start, end, activeMs, idleMs: end - start - activeMs }) as any;
+const two = summarize([], [span("page", 0, 10000), span("outside", 0, 20000), span("outside", 15000, 25000), span("away", 25000, 30000, 0), span("away", 25000, 30000, 0)], ["2026-02-01"]).days[0];
+assert.deepEqual([two.workedMs, two.insideMs, two.outsideMs, two.awayMs], [25000, 10000, 15000, 5000], "each moment counts once: page beats outside beats away");
+assert.deepEqual(mergeSegments([span("page", 0, 10000, 4000)]).map(s => [s.start, s.end, s.activeMs, s.idleMs]), [[0, 10000, 4000, 6000]], "one browser is unchanged");
+assert.deepEqual(mergeSegments([span("away", 0, 10000, 0), span("page", 2000, 4000, 1000)]).map(s => [s.kind, s.end - s.start, s.activeMs]), [["away", 2000, 0], ["page", 2000, 1000], ["away", 6000, 0]], "a page splits an away stretch from another browser");
+
+// The TA System: pages keep their opening ids and are grouped by job.
+assert.deepEqual(pageOf("https://ta-system.career141.com/openings/k57abcdefghjkmnpqrstvwxyz0123456/pipeline/shortlisted?x=1#y"), { domain: "ta-system.career141.com", path: "/openings/k57abcdefghjkmnpqrstvwxyz0123456/pipeline/shortlisted" });
+assert.deepEqual(pageOf("https://aura.career141.com/candidates/k57abcdefghjkmnpqrstvwxyz0123456"), { domain: "aura.career141.com", path: "/candidates/k57abcdefghjkmnpqrstvwxyz0123456" });
+assert.deepEqual(pageOf("https://ops.career141.com/openings/k57abcdefghjkmnpqrstvwxyz0123456"), { domain: "ops.career141.com", path: "/openings/k57abcdefghjkmnpqrstvwxyz0123456" }, "every career141.com site keeps ids");
+assert.deepEqual(pageOf("https://www.career141.com/jobs/k57abcdefghjkmnpqrstvwxyz0123456"), { domain: "career141.com", path: "/jobs/k57abcdefghjkmnpqrstvwxyz0123456" });
+assert.deepEqual(pageOf("https://evilcareer141.com/openings/k57abcdefghjkmnpqrstvwxyz0123456"), { domain: "evilcareer141.com", path: "/openings/*" }, "look-alike domains still mask ids");
+const job = "k57abcdefghjkmnpqrstvwxyz0123456";
+assert.deepEqual(taJob(`/openings/${job}/pipeline/shortlisted`), { job, section: "Pipeline › Shortlisted" });
+assert.deepEqual(taJob(`/openings/${job}/candidate/${job}`), { job, section: "Candidate › k57abc…" });
+assert.deepEqual(taJob(`/openings/${job}/hh/links`), { job, section: "HH › Links" });
+assert.deepEqual(taJob(`/openings/${job}`), { job, section: "Overview" });
+assert.deepEqual(taJob(`/review/${job}`), { job, section: "Review" });
+assert.deepEqual(taJob("/openings/*/jd"), { job: "*", section: "JD" }, "older extensions masked the id");
+assert.deepEqual([taJob("/openings/new"), taJob("/strategy/manage"), taJob("/openings"), taJob(`/candidates/${job}`), taJob("/database")], [null, null, null, null, null]);
+assert.deepEqual(["Safari · macOS", "Chrome · Windows", "Browser", "", "x".repeat(41), "<b>", 7].map(validClient), [true, true, true, false, false, false, false]);
+
+// One person, two browsers with the same name (two Chrome profiles): each row says which one.
+await uploadTimeline("ana-token-2", [{ ...seg, start: at + 2, end: at + 30002 }]);
+assert.deepEqual([...new Set((await timelineOf(ana)).segments.map((s: Row) => s.client))].sort(), ["Chrome · Windows", "Chrome · Windows (2)"]);
+
+// Pairing: browsers that stopped syncing a month ago do not count toward the limit of 10.
+for (let i = 0; i < 10; i++) table("trackingDevices").push({ _id: `stale${i}`, userId: admin, tokenHash: `stale${i}`, createdAt: now - 40 * 86400000, lastSyncAt: now - 35 * 86400000, expiresAt: now + 86400000, enabled: false });
+await track("pair", { actorId: admin, tokenHash: "admin-token" });
+for (let i = 0; i < 9; i++) await track("pair", { actorId: admin, tokenHash: `admin-token-${i}` });
+await assert.rejects(() => track("pair", { actorId: admin, tokenHash: "admin-token-x" }), /Disconnect an existing browser/);
 
 // Deactivation and revocation stop uploads and reports.
 const anaRow = table("users").find(u => u._id === ana)!;
@@ -249,14 +312,24 @@ assert.equal(await account("lookupByEmail", { email: "lee@career141.com" }), nul
 assert.deepEqual(await remove(admin, "lee@career141.com"), { done: true }, "removing twice is harmless");
 
 // Retention.
-table("trackingRows").push({ ...row, _id: "expired", lastSeen: now - 31 * 86400000 });
+table("trackingRows").push({ ...row, _id: "expired", lastSeen: now - 32 * 86400000 });
 await track("purgeExpired", {});
 assert.equal(table("trackingRows").some(r => r._id === "expired"), false);
-table("trackingPages").push({ ...page("/watch?v=old"), _id: "expiredPage", userId: ana, lastSeen: now - 31 * 86400000 });
+table("trackingPages").push({ ...page("/watch?v=old"), _id: "expiredPage", userId: ana, lastSeen: now - 32 * 86400000 });
 await track("purgeExpired", {});
 assert.equal(table("trackingPages").some(p => p._id === "expiredPage"), false, "old pages are purged too");
-table("trackingTimeline").push({ ...seg, _id: "oldSegment", end: now - 31 * 86400000 });
-table("trackingClicks").push({ ...click, _id: "oldClick", at: now - 31 * 86400000 });
+table("trackingTimeline").push({ ...seg, _id: "oldSegment", end: now - 32 * 86400000 });
+table("trackingClicks").push({ ...click, _id: "oldClick", at: now - 32 * 86400000 });
 await track("purgeExpired", {});
 assert.equal(table("trackingTimeline").some(s => s._id === "oldSegment") || table("trackingClicks").some(c => c._id === "oldClick"), false, "old timeline and clicks are purged");
+assert.equal(scheduled.length, 0, "a small purge does not reschedule");
+for (let i = 0; i < 1001; i++) table("trackingClicks").push({ ...click, _id: `old${i}`, at: now - 32 * 86400000 });
+await track("purgeExpired", {});
+assert.equal(scheduled.length, 1, "a full batch schedules another purge right away");
+await track("purgeExpired", {});
+assert.equal(table("trackingClicks").some(c => c.at < now - 31 * 86400000), false, "the next run clears the rest");
+assert.equal(scheduled.length, 1);
+// Today plus 30 full past days can be viewed; the 31st day back cannot.
+assert.equal(validTrackingDate(trackingDay(now - 30 * 86400000), now), true);
+assert.equal(validTrackingDate(trackingDay(now - 31 * 86400000), now), false);
 console.log("Tracking backend: roles, validation, pairing, deduplication, report access, revocation and retention passed.");

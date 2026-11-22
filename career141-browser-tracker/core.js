@@ -3,6 +3,10 @@ export const RETENTION_MS = 30 * 86400000;
 // Page buckets are only needed until uploaded, so they are pruned sooner than domain rows.
 export const PAGE_RETENTION_MS = 7 * 86400000;
 export const MAX_PAGES_PER_DOMAIN = 200;
+// Our own sites (career141.com and every subdomain: TA System, ops, ...) keep full page ids and up to 1000 pages a day.
+export const OWN_DOMAINS = ['career141.com'];
+export const TA_DOMAINS = ['ta-system.career141.com', 'aura.career141.com'];
+const MAX_TA_PAGES = 1000;
 export const OTHER_PAGES = '/*other*';
 // Notice version that covers page addresses and titles.
 export const PAGE_CONSENT_VERSION = 2;
@@ -17,8 +21,8 @@ const NO_PAGE_DETAIL = ['mail.google.com', 'mail.yahoo.com',
   'accounts.google.com', 'login.microsoftonline.com', '1password.com', 'bitwarden.com', 'lastpass.com', 'dashlane.com'];
 // Query parameters that name the page itself. Every other query string is dropped.
 const QUERY_ALLOW = { 'youtube.com': ['v'] };
-// Sites where the long id in the path is the page itself (a sheet, a file, a Recruiter profile), so it is kept.
-const KEEP_IDS = ['docs.google.com', 'drive.google.com', 'linkedin.com'];
+// Sites where the long id in the path is the page itself (a sheet, a file, a Recruiter profile, a TA opening), so it is kept.
+const KEEP_IDS = ['docs.google.com', 'drive.google.com', 'linkedin.com', ...OWN_DOMAINS];
 // Outlook is recorded by folder only (inbox, sent items, calendar): the path stops before a message id and titles are never kept.
 const FOLDER_ONLY = ['outlook.office.com', 'outlook.office365.com', 'outlook.live.com'];
 const onDomain = (domain, list) => list.find(d => domain === d || domain.endsWith('.' + d));
@@ -78,7 +82,7 @@ export function pageRow(state, date, domain, path, title, lastSeen) {
   if (!pages[key]) {
     let count = 0;
     for (const row of Object.values(pages)) if (row.date === date && row.domain === domain) count++;
-    if (count >= MAX_PAGES_PER_DOMAIN) { path = OTHER_PAGES; key = JSON.stringify([date, state.name, domain, path]); }
+    if (count >= (onDomain(domain, OWN_DOMAINS) ? MAX_TA_PAGES : MAX_PAGES_PER_DOMAIN)) { path = OTHER_PAGES; key = JSON.stringify([date, state.name, domain, path]); }
   }
   return pages[key] ||= {
     date, name: state.name, domain, path, title: path === OTHER_PAGES ? '' : title,

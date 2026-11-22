@@ -208,4 +208,33 @@ assert.equal(capPages.length, 201);
 assert.equal(capPages.find(p => p.path === core.OTHER_PAGES).foregroundMs, 5000);
 assert.equal(capPages.reduce((n, p) => n + p.foregroundMs, 0), 205000, "page times add up to the domain total");
 
+const ta: any = core.newState(); ta.name = "x"; t = Date.now();
+for (let i = 0; i < 1001; i++) { ta.cursor = { tabId: 1, domain: "ta-system.career141.com", page: { domain: "ta-system.career141.com", path: `/openings/k57abcdefghjkmnpqrstvwxyz${i}/jd` }, title: "", at: t, active: true }; t += 1000; core.settle(ta, t); }
+assert.equal((Object.values(ta.pages) as any[]).filter(p => p.path !== core.OTHER_PAGES).length, 1000, "the TA System keeps up to 1000 pages a day");
+const ops: any = core.newState(); ops.name = "x"; t = Date.now();
+for (let i = 0; i < 300; i++) { ops.cursor = { tabId: 1, domain: "ops.career141.com", page: { domain: "ops.career141.com", path: `/p${i}` }, title: "", at: t, active: true }; t += 1000; core.settle(ops, t); }
+assert.equal(Object.keys(ops.pages).length, 300, "any career141.com site gets the higher page cap");
+
+assert.deepEqual([uploads.at(-1).body.client, uploads.at(-1).body.hostAccess], ["Browser", true], "uploads name the browser and report website access");
+
+// Safari: no idle API, website access withheld, and a badge that throws. Tracking and uploads carry on.
+const safari = { ...chrome, idle: undefined, permissions: { async contains() { return false; } },
+  action: { async setBadgeText() { throw new Error("unsupported"); }, async setBadgeBackgroundColor() {}, async setTitle() {} } };
+vm.runInNewContext(source, { ...context, chrome: safari, navigator: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15" } });
+Object.assign(storage.tracker, { enabled: true, consentVersion: core.CONSENT_VERSION, timeline: [], cursor: null });
+activeUrl = "https://www.linkedin.com/feed/"; activeTitle = "Feed"; focused = true;
+const feed = { url: activeUrl, tab: { id: 10, incognito: false } };
+const sentBefore = uploads.length;
+assert.equal((await send({ type: "status" })).ok, true, "a badge failure does not fail the checkpoint");
+clock += 10000; await send({ type: "activity", clicks: 0, scrolls: 0, movementSeconds: 0, typed: true, events: [] }, feed);
+clock += 10000; await send({ type: "status" });
+for (let i = 0; i < 9; i++) { clock += 70000; await send({ type: "status" }); }
+clock += 10000; await send({ type: "status" });
+const safariPage = storage.tracker.timeline.at(-1);
+assert.deepEqual([safariPage.kind, safariPage.activeMs, safariPage.idleMs], ["page", 640000, 20000], "without an idle API, typing on a website marks the browser active for 10 minutes");
+focused = false; clock += 10000; await send({ type: "status" }); clock += 10000; await send({ type: "status" });
+assert.equal(storage.tracker.timeline.some((s: any) => s.kind !== "page"), false, "without an idle API, time outside the browser is not guessed");
+assert.equal(uploads.length > sentBefore, true, "uploads continue");
+assert.deepEqual([uploads.at(-1).body.client, uploads.at(-1).body.hostAccess], ["Safari · macOS", false]);
+
 console.log("Extension: sign-in checks, activity upload, offline retry, pause and restart passed.");
