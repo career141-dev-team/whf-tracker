@@ -7,6 +7,8 @@ import { Timeline } from "./Timeline";
 import { Analytics } from "./Analytics";
 import { Jobs } from "./Jobs";
 import { Team } from "./Team";
+import { GroupView } from "./GroupView";
+import { Linkedin } from "./Linkedin";
 
 const STEP = 50;
 
@@ -18,7 +20,12 @@ export function Report({ people }: { people: { id: string; name: string; active:
   const [loading, setLoading] = useState(true);
   const [updated, setUpdated] = useState(0);
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [view, setView] = useState<"live" | "sites" | "charts" | "team">("live");
+  const [view, setView] = useState<"live" | "sites" | "charts" | "linkedin" | "team">("live");
+  const [span, setSpan] = useState(1);
+  // Team-wide views read rollups only: they skip the live report and reload on a 5-minute tick or a manual refresh.
+  const [tick, setTick] = useState(0);
+  const [manual, setManual] = useState(0);
+  const groupMode = view === "team" || (view === "charts" && people.length > 0 && !userId);
   // By website renders 50 rows at a time; more appear as the last one scrolls into view.
   const [shown, setShown] = useState(STEP);
   const more = useRef<HTMLButtonElement>(null);
@@ -39,10 +46,15 @@ export function Report({ people }: { people: { id: string; name: string; active:
     setReport(null);
     setOpen(new Set());
     setShown(STEP);
-    void refresh();
-    const timer = setInterval(() => { if (document.visibilityState === "visible") void refresh(); }, 30000);
-    return () => { clearInterval(timer); ++request.current; };
-  }, [refresh]);
+    if (groupMode) setLoading(false); else void refresh();
+    return () => { ++request.current; };
+  }, [refresh, groupMode]);
+  // Real-time is polled every 30s; the other views change slowly (group and team data lag by minutes), so every 2 minutes.
+  const every = view === "live" ? 30000 : 120000;
+  useEffect(() => {
+    const timer = setInterval(() => { if (document.visibilityState === "visible") groupMode ? setTick(t => t + 1) : void refresh(); }, groupMode ? 300000 : every);
+    return () => clearInterval(timer);
+  }, [refresh, every, groupMode]);
   // Each browser uploads independent cumulative rows. Combine matching person/domain buckets.
   const grouped = new Map<string, TrackingReportRow>();
   for (const row of report?.rows ?? []) {
@@ -60,6 +72,8 @@ export function Report({ people }: { people: { id: string; name: string; active:
     observer.observe(button);
     return () => observer.disconnect();
   }, [hasMore, shown]);
+  // Group and team rollups lag up to 5 minutes, so they reload on the 5-minute tick or a manual refresh.
+  const rollup = tick * 1000 + manual;
   const total = (field: "foregroundMs" | "activeMs" | "idleMs") => rows.reduce((sum, row) => sum + row[field], 0);
   const lastSync = Math.max(0, ...(report?.devices ?? []).map(d => d.lastSyncAt));
   const recent = report?.devices.filter(d => d.enabled && Date.now() - d.lastSyncAt < 120000).length ?? 0;
@@ -84,22 +98,26 @@ export function Report({ people }: { people: { id: string; name: string; active:
     <div className="row">
       {people.length > 0 && <label className="field">Person<select value={userId} onChange={e => { setReport(null); setUserId(e.target.value); }}><option value="">Everyone</option>{people.map(u => <option key={u.id} value={u.id}>{u.name}{u.active ? "" : " (inactive)"}</option>)}</select></label>}
       <label className="field">Date<input type="date" min={trackingDay(Date.now() - 30 * 86400000)} max={trackingDay()} value={date} onChange={e => { setReport(null); setDate(e.target.value); }} /></label>
-      <button disabled={loading} onClick={() => void refresh()}>{loading ? "Loading…" : "Refresh"}</button>
+      <button disabled={loading} onClick={() => { setManual(n => n + 1); if (!groupMode) void refresh(); }}>{loading ? "Loading…" : "Refresh"}</button>
       <button disabled={!rows.length || loading} onClick={exportCsv}>Export CSV</button>
     </div>
     <div className="tabs" role="group" aria-label="Log view">
       <button aria-pressed={view === "live"} onClick={() => setView("live")}>Real-time</button>
       <button aria-pressed={view === "sites"} onClick={() => setView("sites")}>By website</button>
       <button aria-pressed={view === "charts"} onClick={() => setView("charts")}>Analytics</button>
+      <button aria-pressed={view === "linkedin"} onClick={() => setView("linkedin")}>LinkedIn</button>
       {people.length > 0 && <button aria-pressed={view === "team"} onClick={() => setView("team")}>Team</button>}
     </div>
     {error && <p role="alert" className="alert">{error}</p>}
-    <div className="cards">{cards.map(([label, field, hint]) => <div className="card" key={field}><span className="soft" title={hint}>{label}</span><strong>{report ? duration(total(field)) : "—"}</strong></div>)}</div>
-    <p role="status" className="soft">{report ? `${recent} browser${recent === 1 ? "" : "s"} recently syncing${browsers.length ? ` (tracking in: ${browsers.join(", ")})` : ""} · Last upload: ${lastSync ? new Date(lastSync).toLocaleString("en-GB", { timeZone: "Asia/Colombo" }) : "No uploads yet"}` : loading ? "Loading tracking data…" : "Report unavailable"}</p>
-    {view === "team" ? <Team refreshed={updated} onPick={id => { setReport(null); setUserId(id); setView("charts"); }} />
+    {!groupMode && <div className="cards">{cards.map(([label, field, hint]) => <div className="card" key={field}><span className="soft" title={hint}>{label}</span><strong>{report ? duration(total(field)) : "—"}</strong></div>)}</div>}
+    {!groupMode && <p role="status" className="soft">{report ? `${recent} browser${recent === 1 ? "" : "s"} recently syncing${browsers.length ? ` (tracking in: ${browsers.join(", ")})` : ""} · Last upload: ${lastSync ? new Date(lastSync).toLocaleString("en-GB", { timeZone: "Asia/Colombo" }) : "No uploads yet"}` : loading ? "Loading tracking data…" : "Report unavailable"}</p>}
+    {view === "team" ? <Team refreshed={rollup} onPick={id => { setReport(null); setUserId(id); setView("charts"); }} />
     : view === "charts" ? people.length > 0 && !userId
-      ? <div className="table-wrap"><p className="empty">Choose a person to see their analytics.</p></div>
-      : <Analytics date={date} userId={userId} refreshed={updated} />
+      ? <GroupView date={date} refreshed={rollup} span={span} onSpan={setSpan} onPick={id => { setReport(null); setUserId(id); }} />
+      : <Analytics date={date} userId={userId} refreshed={updated + manual} span={span} onSpan={setSpan} />
+    : view === "linkedin" ? people.length > 0 && !userId
+      ? <div className="table-wrap"><p className="empty">Choose a person to see their LinkedIn pages.</p></div>
+      : <Linkedin date={date} userId={userId} refreshed={updated + manual} span={span} onSpan={setSpan} />
     : view === "live" ? people.length > 0 && !userId
       ? <div className="table-wrap"><p className="empty">Choose a person to see their real-time log.</p></div>
       : <><Jobs date={date} userId={userId} refreshed={updated} /><div className="table-wrap"><Timeline date={date} userId={userId} refreshed={updated} /></div></> : <div className="table-wrap" aria-busy={loading && !report}><table>
@@ -117,6 +135,6 @@ export function Report({ people }: { people: { id: string; name: string; active:
         </Fragment>;
       })}</tbody>
     </table>{hasMore && <p className="soft" style={{ padding: "8px 16px" }}><button ref={more} onClick={() => setShown(n => n + STEP)}>Show more ({rows.length - shown} left)</button></p>}{report && !rows.length && <p className="empty">No activity received for this date. The person must start tracking in the extension.</p>}</div>}
-    {updated > 0 && <p className="faint">Report refreshed at {new Date(updated).toLocaleTimeString("en-GB", { timeZone: "Asia/Colombo" })}. Updates every 30 seconds.</p>}
+    {groupMode ? <p className="faint">Team numbers reload every 5 minutes, or when you press Refresh.</p> : updated > 0 && <p className="faint">Report refreshed at {new Date(updated).toLocaleTimeString("en-GB", { timeZone: "Asia/Colombo" })}. Updates every {view === "live" ? "30 seconds" : "2 minutes"}.</p>}
   </>;
 }

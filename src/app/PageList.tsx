@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { duration, type PageList as Pages } from "@/lib/tracking";
+import { duration, pageUrl, type PageList as Pages } from "@/lib/tracking";
 
 const SIZE = 10;
 const OTHER = "/*other*";
@@ -33,7 +33,7 @@ export function PageList({ date, userId, domain, refreshed }: { date: string; us
       <tbody>{data.pages.map(p => <tr key={p.path}>
         <td className="title">{p.path === OTHER
           ? <span className="soft">Other pages (over the daily limit for this website)</span>
-          : <><a href={`https://${domain}${p.path}`} target="_blank" rel="noopener noreferrer">{p.title || p.path}</a><div className="faint">{p.path}</div></>}</td>
+          : <>{pageUrl(domain, p.path) ? <a href={pageUrl(domain, p.path)!} target="_blank" rel="noopener noreferrer">{p.title || p.path}</a> : p.title || p.path}<div className="faint">{p.path}</div></>}</td>
         {[duration(p.foregroundMs), duration(p.activeMs), duration(p.idleMs), p.clicks, p.scrolls].map((value, i) => <td key={i}>{value}</td>)}
       </tr>)}</tbody>
     </table>

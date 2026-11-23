@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { duration, taJob, TA_DOMAINS, type ClickEvent, type Timeline as Log, type TimelineSegment } from "@/lib/tracking";
+import { duration, pageUrl, taJob, TA_DOMAINS, type ClickEvent, type Timeline as Log, type TimelineSegment } from "@/lib/tracking";
 
 const time = (at: number) => new Date(at).toLocaleTimeString("en-GB", { timeZone: "Asia/Colombo" });
 // TA System titles are the same on every page, so its pages are named by opening and section instead.
@@ -81,7 +81,7 @@ export function Timeline({ date, userId, refreshed }: { date: string; userId: st
     : <li key={`s${item.segment.start}${item.segment.kind}${item.segment.domain}${item.segment.client}`} className={item.segment.kind}>
       <span className="at">{time(item.segment.start)}</span>{browser && item.segment.client && <span className="badge">{item.segment.client}</span>}{" "}
       {item.segment.kind === "page"
-        ? <><strong>{item.segment.domain}</strong>{item.segment.path && <> · <a href={`https://${item.segment.domain}${item.segment.path}`} target="_blank" rel="noopener noreferrer">{pageName(item.segment)}</a></>}</>
+        ? <><strong>{item.segment.domain}</strong>{item.segment.path && <> · {pageUrl(item.segment.domain, item.segment.path) ? <a href={pageUrl(item.segment.domain, item.segment.path)!} target="_blank" rel="noopener noreferrer">{pageName(item.segment)}</a> : pageName(item.segment)}</>}</>
         : <strong>{item.segment.kind === "outside" ? "Outside browser" : "Away"}</strong>}
       {" "}— {duration(item.segment.end - item.segment.start)}
       <div className="faint">{item.segment.kind === "page"

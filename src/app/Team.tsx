@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { duration, trackingDay, type Team as Data } from "@/lib/tracking";
-import { Columns } from "./Analytics";
+import { Columns, compactMs } from "./Analytics";
 
 const METRICS = [
   { key: "workedMs", label: "Worked", color: "var(--c1)" },
@@ -36,8 +36,8 @@ export function Team({ refreshed, onPick }: { refreshed: number; onPick: (userId
     <label className="field">From<input type="date" min={earliest} max={to} value={from} onChange={e => setFrom(e.target.value)} /></label>
     <label className="field">To<input type="date" min={from} max={today} value={to} onChange={e => setTo(e.target.value)} /></label>
   </div>;
-  if (error) return <div className="analytics">{range}<p role="alert" className="alert">{error}</p></div>;
-  if (!data) return <div className="analytics">{range}<p className="soft">Loading team dashboard…</p></div>;
+  const alert = error && <p role="alert" className="alert">{error}</p>;
+  if (!data) return <div className="analytics">{range}{alert || <p className="soft">Loading team dashboard…</p>}</div>;
 
   const people = data.people.map(p => ({ ...p, timeline: p.days.some(d => d.hasTimeline), total: Object.fromEntries(METRICS.map(m => [m.key, p.days.reduce((sum, d) => sum + d[m.key], 0)])) as Record<(typeof METRICS)[number]["key"], number> }))
     .sort((a, b) => b.total.workedMs - a.total.workedMs || a.name.localeCompare(b.name));
@@ -47,6 +47,7 @@ export function Team({ refreshed, onPick }: { refreshed: number; onPick: (userId
 
   return <div className="analytics">
     {range}
+    {alert}
     <div className="charts">
       <figure className="chart wide">
         <figcaption>Totals per person · {from === to ? from : `${from} to ${to}`}</figcaption>
@@ -60,7 +61,7 @@ export function Team({ refreshed, onPick }: { refreshed: number; onPick: (userId
           </li>)}</ol>
         </div>)}</div> : <p className="empty">No active people.</p>}
       </figure>
-      {days.length > 1 && people.map(p => <Columns key={p.userId} wide={false} title={p.name} days={days} format={duration} series={p.days.map(d => [
+      {days.length > 1 && people.map(p => <Columns key={p.userId} wide={false} title={p.name} days={days} format={duration} short={compactMs} totals={p.days.map(d => d.workedMs)} series={p.days.map(d => [
         { label: "TA System", value: d.taMs, color: "var(--c2)" },
         { label: "Recruiting sites", value: d.recruitingMs, color: "var(--c4)" },
         // TA and recruiting are website time (can include idle), so other work never goes below zero.

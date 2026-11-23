@@ -11,6 +11,8 @@ export default defineSchema({
     createdAt: v.number(), lastSyncAt: v.number(), enabled: v.boolean(),
     // Whether the browser shares pages (page notice accepted). Missing on extensions before 1.2.0.
     pageDetail: v.optional(v.boolean()),
+    // Days (YYYY-MM-DD) with new uploads since the last rollup; the cron rebuilds them and clears this.
+    dirty: v.optional(v.array(v.string())),
     // Browser and system ("Safari · macOS"), and whether the browser lets the extension see websites. Missing before 1.4.0.
     client: v.optional(v.string()), hostAccess: v.optional(v.boolean()),
   }).index("by_token", ["tokenHash"]).index("by_user", ["userId"]),
@@ -41,4 +43,14 @@ export default defineSchema({
     deviceId: v.id("trackingDevices"), userId: v.id("users"), date: v.string(), at: v.number(),
     domain: v.string(), path: v.string(), label: v.string(), link: v.string(),
   }).index("by_device_at", ["deviceId", "at"]).index("by_user_date", ["userId", "date", "at"]).index("by_at", ["at"]),
+  // One row per person and day, rebuilt by a cron: the team views read these instead of every row and segment.
+  trackingDaily: defineTable({
+    userId: v.id("users"), date: v.string(),
+    workedMs: v.number(), insideMs: v.number(), outsideMs: v.number(), awayMs: v.number(),
+    clicks: v.number(), scrolls: v.number(), movementSeconds: v.number(), hasTimeline: v.boolean(),
+    taMs: v.number(), recruitingMs: v.number(),
+    categories: v.array(v.object({ category: v.string(), foregroundMs: v.number() })),
+    topDomains: v.array(v.object({ domain: v.string(), category: v.string(), foregroundMs: v.number() })),
+    updatedAt: v.number(),
+  }).index("by_user_date", ["userId", "date"]).index("by_date", ["date"]),
 });

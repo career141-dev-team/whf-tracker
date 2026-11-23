@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { duration, taJob, type JobPage } from "@/lib/tracking";
+import { duration, pageUrl, taJob, type JobPage } from "@/lib/tracking";
 
 type Job = { job: string; domain: string; pages: (JobPage & { section: string })[]; foregroundMs: number; clicks: number };
 
@@ -48,9 +48,9 @@ export function Jobs({ date, userId, refreshed }: { date: string; userId: string
       <table className="pages">
         <thead><tr>{["Page", "Time on page", "Active time", "Clicks"].map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>{job.pages.sort((a, b) => b.foregroundMs - a.foregroundMs).map(p => <tr key={p.domain + p.path}>
-          <td className="title">{p.path.includes("*")
-            ? p.section
-            : <a href={`https://${p.domain}${p.path}`} target="_blank" rel="noopener noreferrer">{p.section}</a>}<div className="faint">{p.path}</div></td>
+          <td className="title">{pageUrl(p.domain, p.path)
+            ? <a href={pageUrl(p.domain, p.path)!} target="_blank" rel="noopener noreferrer">{p.section}</a>
+            : p.section}<div className="faint">{p.path}</div></td>
           {[duration(p.foregroundMs), duration(p.activeMs), p.clicks].map((value, i) => <td key={i}>{value}</td>)}
         </tr>)}</tbody>
       </table>

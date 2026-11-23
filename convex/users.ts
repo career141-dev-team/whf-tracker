@@ -54,7 +54,7 @@ export const remove = internalMutation({
     const pages = await ctx.db.query("trackingPages").withIndex("by_user_date_domain", q => q.eq("userId", user._id)).take(4000);
     for (const page of pages) await ctx.db.delete(page._id);
     if (pages.length === 4000) return { done: false };
-    for (const name of ["trackingTimeline", "trackingClicks"] as const) {
+    for (const name of ["trackingTimeline", "trackingClicks", "trackingDaily"] as const) {
       const items = await ctx.db.query(name).withIndex("by_user_date", q => q.eq("userId", user._id)).take(4000);
       for (const item of items) await ctx.db.delete(item._id);
       if (items.length === 4000) return { done: false };

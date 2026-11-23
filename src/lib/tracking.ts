@@ -183,6 +183,76 @@ export interface DaySummary {
 export interface Analytics { days: DaySummary[]; domains: { domain: string; category: string; foregroundMs: number; activeMs: number; clicks: number }[] }
 /** Every active person's days for a range, for the team dashboard. */
 export interface Team { people: { userId: string; name: string; days: DaySummary[] }[] }
+type Ms = { category: string; foregroundMs: number };
+type SiteMs = { domain: string; category: string; foregroundMs: number };
+/** One person's day as stored in trackingDaily: the day's numbers, time per category and the top 15 websites. */
+export interface DailyRollup extends DaySummary { categories: Ms[]; topDomains: SiteMs[] }
+/** `people` counts who was active that day. */
+export type GroupDay = DaySummary & { people: number };
+export interface GroupPerson { userId: string; name: string; workedMs: number; insideMs: number; outsideMs: number; awayMs: number; taMs: number; recruitingMs: number; clicks: number; daysActive: number; avgWorkedMs: number; hasTimeline: boolean }
+/** The whole team for a range: per-day totals, time per category, top 15 websites, and each person's totals (most worked first). */
+/** `people` lists everyone active, including those with no activity in the range. */
+export interface Group { days: GroupDay[]; categories: Ms[]; domains: SiteMs[]; people: GroupPerson[] }
+/** One LinkedIn page a person visited, merged across browsers. `url` is null when the address is masked. */
+export interface LinkedinPage { date: string; kind: LinkedinKind; path: string; title: string; url: string | null; foregroundMs: number; clicks: number }
+export type LinkedinKind = "profile" | "recruiter" | "job" | "other";
+/** Newest day first. `truncated` is true when more than 1000 pages were found: the oldest are cut. */
+export interface LinkedinVisits { pages: LinkedinPage[]; truncated: boolean }
+
+/** What a LinkedIn path is: a profile (including a Recruiter profile), a Recruiter page, a job page, or anything else. */
+export function linkedinKind(path: string): LinkedinKind {
+  const p = path.split("?")[0];
+  if (/^\/in\/[^/]+/.test(p) || /^\/talent\/(.*\/)?profile(\/|$)/.test(p)) return "profile";
+  if (/^\/(talent|recruiter)(\/|$)/.test(p)) return "recruiter";
+  if (/^\/(jobs|hiring)(\/|$)/.test(p)) return "job";
+  return "other";
+}
+
+/** A page's address, or null when it was masked (`*`), is a time-only site, or has no page. */
+export function pageUrl(domain: string, path: string): string | null {
+  if (!validDomain(domain) || !path.startsWith("/") || path.includes("*") || pageOf(`https://${domain}/`) === null) return null;
+  return `https://${domain}${path}`;
+}
+
+/** One person's day for trackingDaily, from their rows and timeline for that date. */
+export function dayRollup(rows: TrackingRow[], segments: Span[], date: string): DailyRollup {
+  const { days: [day], domains } = summarize(rows, segments, [date]);
+  const categories = new Map<string, number>();
+  for (const d of domains) categories.set(d.category, (categories.get(d.category) ?? 0) + d.foregroundMs);
+  return { ...day, categories: [...categories].map(([category, foregroundMs]) => ({ category, foregroundMs })), topDomains: domains.slice(0, 15).map(({ domain, category, foregroundMs }) => ({ domain, category, foregroundMs })) };
+}
+
+const SUMS = ["workedMs", "insideMs", "outsideMs", "awayMs", "clicks", "scrolls", "movementSeconds", "taMs", "recruitingMs"] as const;
+/** Team-wide totals from everyone's stored days. A person is active on a day with any time inside the browser or worked. */
+export function groupOf(rollups: (DailyRollup & { userId: string })[], names: Map<string, string>, dates: string[]): Group {
+  const days = new Map<string, GroupDay>(dates.map(date => [date, { date, workedMs: 0, insideMs: 0, outsideMs: 0, awayMs: 0, clicks: 0, scrolls: 0, movementSeconds: 0, taMs: 0, recruitingMs: 0, hasTimeline: false, people: 0 }]));
+  const people = new Map<string, GroupPerson>([...names].map(([userId, name]) => [userId, { userId, name, workedMs: 0, insideMs: 0, outsideMs: 0, awayMs: 0, taMs: 0, recruitingMs: 0, clicks: 0, daysActive: 0, avgWorkedMs: 0, hasTimeline: false }])), categories = new Map<string, number>(), sites = new Map<string, SiteMs>();
+  const active = new Map<string, typeof rollups>();
+  for (const r of rollups) {
+    const day = days.get(r.date), name = names.get(r.userId);
+    if (!day || name === undefined) continue;
+    const person = people.get(r.userId)!;
+    day.hasTimeline ||= r.hasTimeline; person.hasTimeline ||= r.hasTimeline;
+    for (const f of SUMS) day[f] += r[f];
+    for (const f of ["workedMs", "insideMs", "outsideMs", "awayMs", "taMs", "recruitingMs", "clicks"] as const) person[f] += r[f];
+    if (r.workedMs > 0 || r.insideMs > 0) { day.people++; person.daysActive++; active.set(r.userId, [...(active.get(r.userId) ?? []), r]); }
+    for (const c of r.categories) categories.set(c.category, (categories.get(c.category) ?? 0) + c.foregroundMs);
+    for (const s of r.topDomains) { const site = sites.get(s.domain) ?? { ...s, foregroundMs: 0 }; site.foregroundMs += s.foregroundMs; sites.set(s.domain, site); }
+  }
+  // Today is a partial day, so the average leaves it out when the person has other active days.
+  for (const p of people.values()) {
+    const mine = active.get(p.userId) ?? [], done = mine.filter(r => r.date !== trackingDay()), use = done.length ? done : mine;
+    p.avgWorkedMs = use.length ? Math.round(use.reduce((sum, r) => sum + r.workedMs, 0) / use.length) : 0;
+  }
+  return {
+    days: [...days.values()],
+    categories: [...categories].map(([category, foregroundMs]) => ({ category, foregroundMs })).sort((a, b) => b.foregroundMs - a.foregroundMs),
+    // shortcut: each person's top 15 sites are summed, so a site just outside everyone's top 15 is undercounted.
+    domains: [...sites.values()].sort((a, b) => b.foregroundMs - a.foregroundMs).slice(0, 15),
+    people: [...people.values()].sort((a, b) => b.workedMs - a.workedMs),
+  };
+}
+
 export const isTaDomain = (domain: string) => TA_DOMAINS.some(ta => domain === ta || domain.endsWith(`.${ta}`));
 
 /** Every date from `from` to `to`, inclusive. Colombo has no DST, so a day is always 24h. */

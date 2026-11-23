@@ -38,6 +38,11 @@ The real-time timeline (click labels, outside-browser time) needs the version 3 
 is accepted the badge shows `!` and no timeline is sent.
 Data is kept for 30 days. Dates use Asia/Colombo.
 
+The team dashboard and group totals read `trackingDaily`, one row per person and day that a cron
+(`rollup-tracking`, every 5 minutes) rebuilds for each person and day whose data changed since the last run (uploads mark the date dirty),
+so they lag by up to 5 minutes. After deploying, build the earlier days once with
+`npx convex run tracking:backfillDaily`. One person's analytics stay live.
+
 ## Run it locally
 
 Needs Docker Desktop and Node 22.

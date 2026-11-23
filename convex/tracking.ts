@@ -1,10 +1,12 @@
 import { v } from "convex/values";
-import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
-import type { Doc } from "./_generated/dataModel";
+import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireActor } from "./users";
-import { canViewAll, validClient, TA_DOMAINS, validateTrackingRows, validatePageRows, validateTimeline, validateClicks, validTrackingDate, TRACKING_RETENTION_MS, summarize, dateRange, type PageList, type Timeline, type Analytics, type JobPage, type Team } from "../src/lib/tracking";
+import { canViewAll, validClient, TA_DOMAINS, validateTrackingRows, validatePageRows, validateTimeline, validateClicks, validTrackingDate, TRACKING_RETENTION_MS, summarize, dayRollup, groupOf, linkedinKind, pageUrl, trackingDay, dateRange, type PageList, type Timeline, type Analytics, type JobPage, type Team, type Group, type LinkedinVisits } from "../src/lib/tracking";
 
+// Convex returns object keys sorted, so compare with sorted keys.
+const canon = (value: unknown) => JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : 1)) : v);
 export const pair = internalMutation({
   args: { actorId: v.string(), tokenHash: v.string() },
   handler: async (ctx, args) => {
@@ -28,19 +30,21 @@ export const upload = internalMutation({
     if (!device || device.expiresAt <= Date.now()) return { ok: false as const };
     const user = await ctx.db.get(device.userId);
     if (!user?.isActive) return { ok: false as const };
-    const rows = validateTrackingRows(args.rows);
+    const rows = validateTrackingRows(args.rows), pages = validatePageRows(args.pages), segments = validateTimeline(args.timeline);
+    const dirty = new Set(device.dirty ?? []);
+    for (const item of [...rows, ...pages, ...segments]) dirty.add(item.date);
     for (const row of rows) {
       const existing = await ctx.db.query("trackingRows").withIndex("by_device_date_domain", q => q.eq("deviceId", device._id).eq("date", row.date).eq("domain", row.domain)).unique();
       // Snapshots replace cumulative totals; replaying a request never adds time twice.
       if (!existing) await ctx.db.insert("trackingRows", { ...row, deviceId: device._id, userId: device.userId });
       else if (row.lastSeen >= existing.lastSeen && row.foregroundMs >= existing.foregroundMs && row.clicks >= existing.clicks && row.scrolls >= existing.scrolls && row.movementSeconds >= existing.movementSeconds) await ctx.db.patch(existing._id, row);
     }
-    for (const page of validatePageRows(args.pages)) {
+    for (const page of pages) {
       const existing = await ctx.db.query("trackingPages").withIndex("by_device_date_domain_path", q => q.eq("deviceId", device._id).eq("date", page.date).eq("domain", page.domain).eq("path", page.path)).unique();
       if (!existing) await ctx.db.insert("trackingPages", { ...page, deviceId: device._id, userId: device.userId });
       else if (page.lastSeen >= existing.lastSeen && page.foregroundMs >= existing.foregroundMs && page.clicks >= existing.clicks && page.scrolls >= existing.scrolls && page.movementSeconds >= existing.movementSeconds) await ctx.db.patch(existing._id, page);
     }
-    for (const segment of validateTimeline(args.timeline)) {
+    for (const segment of segments) {
       const existing = await ctx.db.query("trackingTimeline").withIndex("by_device_start", q => q.eq("deviceId", device._id).eq("start", segment.start)).first();
       if (!existing) await ctx.db.insert("trackingTimeline", { ...segment, deviceId: device._id, userId: device.userId });
       else if (segment.end >= existing.end && segment.clicks >= existing.clicks && segment.movementSeconds >= existing.movementSeconds) await ctx.db.patch(existing._id, segment);
@@ -50,7 +54,7 @@ export const upload = internalMutation({
       const same = await ctx.db.query("trackingClicks").withIndex("by_device_at", q => q.eq("deviceId", device._id).eq("at", click.at)).collect();
       if (!same.some(c => c.label === click.label && c.path === click.path)) await ctx.db.insert("trackingClicks", { ...click, deviceId: device._id, userId: device.userId });
     }
-    await ctx.db.patch(device._id, { lastSyncAt: Date.now(), enabled: args.enabled, pageDetail: args.pageDetail ?? false, hostAccess: args.hostAccess ?? true, ...(validClient(args.client) ? { client: args.client } : {}) });
+    await ctx.db.patch(device._id, { ...(dirty.size ? { dirty: [...dirty].sort().slice(-31) } : {}), lastSyncAt: Date.now(), enabled: args.enabled, pageDetail: args.pageDetail ?? false, hostAccess: args.hostAccess ?? true, ...(validClient(args.client) ? { client: args.client } : {}) });
     // `now` lets the extension warn about a wrong computer clock: activity more than a minute ahead is refused.
     return { ok: true as const, name: user.name, email: user.email, now: Date.now() };
   },
@@ -162,7 +166,7 @@ export const timeline = internalQuery({
   },
 });
 
-/** One person's chart data for a range of up to 31 days, across their browsers. */
+/** One person's chart data for a range of up to 31 days, across their browsers. Live, not from the daily rollups. */
 export const analytics = internalQuery({
   args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()) },
   handler: async (ctx, args): Promise<Analytics> => {
@@ -171,31 +175,115 @@ export const analytics = internalQuery({
     // A plain user can only ever read their own analytics, whatever userId they send.
     const userId = canViewAll(actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their analytics.");
-    return summarizeUser(ctx, userId, args.from, args.to);
+    const range = (q: any) => q.eq("userId", userId).gte("date", args.from).lte("date", args.to);
+    const rows = await ctx.db.query("trackingRows").withIndex("by_user_date", range).take(10001);
+    const segments = await ctx.db.query("trackingTimeline").withIndex("by_user_date", range).take(20001);
+    if (rows.length > 10000 || segments.length > 20000) throw new Error("Too much activity for this range. Choose a shorter range.");
+    return summarize(rows.filter(row => row.lastSeen >= Date.now() - TRACKING_RETENTION_MS), segments, dateRange(args.from, args.to));
   },
 });
 
-/** Admins and leads: every active person's days for a range, for the team dashboard. */
+/** Everyone's stored days for a range, from the daily rollups. */
+async function rollupsIn(ctx: QueryCtx, from: string, to: string) {
+  const rollups = await ctx.db.query("trackingDaily").withIndex("by_date", q => q.gte("date", from).lte("date", to)).take(5001);
+  if (rollups.length > 5000) throw new Error("Too much activity for this range. Choose a shorter range.");
+  return rollups.map(({ _id, _creationTime, updatedAt, userId, ...day }) => ({ ...day, userId: String(userId) }));
+}
+const activePeople = async (ctx: QueryCtx) => (await ctx.db.query("users").collect()).filter(u => u.isActive).sort((a, b) => a.name.localeCompare(b.name));
+
+/** Admins and leads: every active person's days for a range, for the team dashboard. Read from the rollups, which lag a browser's last upload by up to 5 minutes. */
 export const team = internalQuery({
   args: { actorId: v.string(), from: v.string(), to: v.string() },
   handler: async (ctx, args): Promise<Team> => {
     const actor = await requireActor(ctx, args.actorId);
     if (!canViewAll(actor.role)) throw new Error("Only admins and leads can see the team dashboard.");
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
-    const people = (await ctx.db.query("users").collect()).filter(u => u.isActive).sort((a, b) => a.name.localeCompare(b.name));
-    // shortcut: one query read limit covers the whole team; split per person or paginate if large teams hit "Too much activity".
-    return { people: await Promise.all(people.map(async u => ({ userId: String(u._id), name: u.name, days: (await summarizeUser(ctx, u._id, args.from, args.to)).days }))) };
+    const stored = new Map((await rollupsIn(ctx, args.from, args.to)).map(({ categories, topDomains, userId, ...day }) => [`${userId}|${day.date}`, day]));
+    const dates = dateRange(args.from, args.to);
+    const empty = (date: string) => { const { categories, topDomains, ...day } = dayRollup([], [], date); return day; };
+    return { people: (await activePeople(ctx)).map(u => ({ userId: String(u._id), name: u.name, days: dates.map(date => stored.get(`${u._id}|${date}`) ?? empty(date)) })) };
   },
 });
 
-/** One person's rows and timeline for a range, summarized per day. */
-async function summarizeUser(ctx: QueryCtx, userId: string, from: string, to: string) {
-  const range = (q: any) => q.eq("userId", userId).gte("date", from).lte("date", to);
-  const rows = await ctx.db.query("trackingRows").withIndex("by_user_date", range).take(20001);
-  const segments = await ctx.db.query("trackingTimeline").withIndex("by_user_date", range).take(50001);
-  if (rows.length > 20000 || segments.length > 50000) throw new Error("Too much activity for this range. Choose a shorter range.");
-  return summarize(rows.filter(row => row.lastSeen >= Date.now() - TRACKING_RETENTION_MS), segments, dateRange(from, to));
+/** Admins and leads: team-wide totals for a range, from the rollups. */
+export const group = internalQuery({
+  args: { actorId: v.string(), from: v.string(), to: v.string() },
+  handler: async (ctx, args): Promise<Group> => {
+    const actor = await requireActor(ctx, args.actorId);
+    if (!canViewAll(actor.role)) throw new Error("Only admins and leads can see the team dashboard.");
+    if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
+    const names = new Map((await activePeople(ctx)).map(u => [String(u._id), u.name]));
+    return groupOf(await rollupsIn(ctx, args.from, args.to), names, dateRange(args.from, args.to));
+  },
+});
+
+/** One person's LinkedIn pages for a range, merged across browsers, newest day first then longest first. Only `linkedin.com` itself: the extension drops `www.`, and other subdomains are not read. */
+export const linkedin = internalQuery({
+  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<LinkedinVisits> => {
+    const actor = await requireActor(ctx, args.actorId);
+    if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
+    // A plain user can only ever read their own pages, whatever userId they send.
+    const userId = canViewAll(actor.role) ? args.userId : actor._id;
+    if (!userId) throw new Error("Choose a person to see their LinkedIn pages.");
+    const pages: LinkedinVisits["pages"] = [];
+    let read = 0;
+    for (const date of dateRange(args.from, args.to).reverse()) {
+      const rows = await ctx.db.query("trackingPages").withIndex("by_user_date_domain", q => q.eq("userId", userId as typeof actor._id).eq("date", date).eq("domain", "linkedin.com")).take(5001);
+      if (rows.length > 5000 || (read += rows.length) > 20000) throw new Error("Too many LinkedIn pages to list. Choose a shorter range.");
+      for (const { path, title, foregroundMs, clicks } of mergePages(rows).sort((a, b) => b.foregroundMs - a.foregroundMs || a.path.localeCompare(b.path)))
+        pages.push({ date, kind: linkedinKind(path), path, title, url: pageUrl("www.linkedin.com", path), foregroundMs, clicks });
+    }
+    // Longest first within each day; the cap keeps the response small.
+    return { pages: pages.slice(0, 1000), truncated: pages.length > 1000 };
+  },
+});
+
+/** Rebuilds one person's stored day from their rows and timeline. A day with no activity has no rollup. */
+async function rollupDay(ctx: MutationCtx, userId: Id<"users">, date: string) {
+  const range = (q: any) => q.eq("userId", userId).eq("date", date);
+  // shortcut: one person-day is read up to a cap and the rest ignored, so the cron never fails; raise the caps if a real day exceeds them.
+  const rows = await ctx.db.query("trackingRows").withIndex("by_user_date", range).take(5000);
+  const segments = await ctx.db.query("trackingTimeline").withIndex("by_user_date", range).take(10000);
+  const existing = await ctx.db.query("trackingDaily").withIndex("by_user_date", q => q.eq("userId", userId).eq("date", date)).unique();
+  if (!rows.length && !segments.length) { if (existing) await ctx.db.delete(existing._id); return; }
+  const day = { ...dayRollup(rows.filter(row => row.lastSeen >= Date.now() - TRACKING_RETENTION_MS), segments, date), userId, updatedAt: Date.now() };
+  if (existing) { if (Object.entries(day).some(([k, value]) => k !== "updatedAt" && canon(value) !== canon((existing as any)[k]))) await ctx.db.patch(existing._id, day); } else await ctx.db.insert("trackingDaily", day);
 }
+
+export const rollupOne = internalMutation({
+  args: { userId: v.id("users"), date: v.string() },
+  handler: async (ctx, args) => { if (await ctx.db.get(args.userId)) await rollupDay(ctx, args.userId, args.date); },
+});
+
+/** Cron: rebuilds the days each browser has uploaded to since the last run (its `dirty` dates), one job per person and day. */
+export const rollupRecent = internalMutation({
+  args: {}, handler: async (ctx): Promise<void> => {
+    const dirty = new Set<string>();
+    for (const device of (await ctx.db.query("trackingDevices").collect()).filter(d => d.dirty?.length)) {
+      for (const date of device.dirty!) dirty.add(JSON.stringify([device.userId, date]));
+      await ctx.db.patch(device._id, { dirty: [] });
+    }
+    let i = 0;
+    for (const key of dirty) { const [userId, date] = JSON.parse(key); await ctx.scheduler.runAfter(i++ * 200, internal.tracking.rollupOne, { userId, date }); }
+  },
+});
+
+/** One-off: `npx convex run tracking:backfillDaily` rebuilds the last 30 days, one person per run (it schedules itself for the next). Days that already have a rollup are skipped unless `{"force": true}`. */
+export const backfillDaily = internalMutation({
+  args: { force: v.optional(v.boolean()), skip: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<number> => {
+    const users = await ctx.db.query("users").collect(), skip = args.skip ?? 0;
+    const user = users[skip];
+    if (!user) return 0;
+    const dates = dateRange(trackingDay(Date.now() - 30 * 86400000), trackingDay());
+    const have = new Set((await ctx.db.query("trackingDaily").withIndex("by_user_date", q => q.eq("userId", user._id)).collect()).map(r => r.date));
+    const todo = dates.filter(date => args.force || !have.has(date));
+    for (const [i, date] of todo.entries()) await ctx.scheduler.runAfter(i * 200, internal.tracking.rollupOne, { userId: user._id, date });
+    if (skip + 1 < users.length) await ctx.scheduler.runAfter(todo.length * 200, internal.tracking.backfillDaily, { force: args.force, skip: skip + 1 });
+    return todo.length;
+  },
+});
 
 export const disconnect = internalMutation({
   args: { actorId: v.string() },
@@ -217,7 +305,9 @@ export const purgeExpired = internalMutation({
     for (const segment of oldSegments) await ctx.db.delete(segment._id);
     const oldClicks = await ctx.db.query("trackingClicks").withIndex("by_at", q => q.lt("at", Date.now() - TRACKING_RETENTION_MS)).take(PURGE_BATCH);
     for (const click of oldClicks) await ctx.db.delete(click._id);
+    const oldDays = await ctx.db.query("trackingDaily").withIndex("by_date", q => q.lt("date", trackingDay(Date.now() - TRACKING_RETENTION_MS))).take(PURGE_BATCH);
+    for (const day of oldDays) await ctx.db.delete(day._id);
     // A full batch means more is waiting: run again now instead of letting old data pile up until the next cron.
-    if ([rows, stale, oldSegments, oldClicks].some(batch => batch.length === PURGE_BATCH)) await ctx.scheduler.runAfter(0, internal.tracking.purgeExpired, {});
+    if ([rows, stale, oldSegments, oldClicks, oldDays].some(batch => batch.length === PURGE_BATCH)) await ctx.scheduler.runAfter(0, internal.tracking.purgeExpired, {});
   },
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as tracking from "../convex/tracking";
 import * as users from "../convex/users";
-import { canViewAll, categoryOf, summarize, mergeSegments, taJob, validClient, dateRange, validateTrackingRows, validatePageRows, checkPageRow, validateTimeline, validateClicks, trackingDay, validTrackingDate } from "../src/lib/tracking";
+import { canViewAll, categoryOf, linkedinKind, pageUrl, dayRollup, summarize, mergeSegments, taJob, validClient, dateRange, validateTrackingRows, validatePageRows, checkPageRow, validateTimeline, validateClicks, trackingDay, validTrackingDate } from "../src/lib/tracking";
 import { pageOf, titleAllowed } from "../career141-browser-tracker/core.js";
 
 // Run the real Convex handlers against an in-memory database.
@@ -24,7 +24,7 @@ const db = {
       withIndex: (_: string, apply: (q: any) => unknown) => {
         const q = { eq: (key: string, value: unknown) => { predicates.push(r => r[key] === value); return q; }, lt: (key: string, value: number) => { sortKey = key; predicates.push(r => r[key] < value); return q; }, gte: (key: string, value: unknown) => { if (typeof value === "number") sortKey = key; predicates.push(r => r[key] >= (value as any)); return q; }, lte: (key: string, value: unknown) => { predicates.push(r => r[key] <= (value as any)); return q; } };
         apply(q); return query;
-      }, order: (direction: string) => { desc = direction === "desc"; return query; }, collect: async () => result(), unique: async () => result()[0] ?? null, first: async () => result()[0] ?? null, take: async (count: number) => result().slice(0, count),
+      }, order: (direction: string) => { desc = direction === "desc"; return query; }, collect: async () => result(), unique: async () => { const found = result(); if (found.length > 1) throw new Error("unique() matched more than one document"); return found[0] ?? null; }, first: async () => result()[0] ?? null, take: async (count: number) => result().slice(0, count),
     };
     return query;
   },
@@ -229,12 +229,49 @@ assert.deepEqual([anaDay.workedMs, anaDay.insideMs, anaDay.outsideMs, anaDay.awa
 assert.equal((await analyticsOf(ana, lee)).days[0].insideMs, 40000, "a user asking for someone else gets only their own");
 assert.equal((await analyticsOf(lee, ana)).days[0].outsideMs, 20000, "a lead can read anyone's analytics");
 await assert.rejects(() => analyticsOf(admin), /Choose a person/);
+// The team views read the daily rollups, which the cron builds per person and day.
 const teamOf = (actorId: string) => track("team", { actorId, from: day, to: day });
+assert.equal((await teamOf(admin)).people.find((p: any) => p.userId === ana).days[0].workedMs, 0, "before the rollup runs a day is empty");
+for (const userId of [ana, lee, admin]) await track("rollupOne", { userId, date: day });
+assert.equal(table("trackingDaily").some(d => d.userId === admin), false, "a day with no activity has no rollup");
+await track("rollupOne", { userId: ana, date: day });
+assert.equal(table("trackingDaily").filter(d => d.userId === ana).length, 1, "rolling up again updates the same row");
 const teamAna = (await teamOf(admin)).people.find((p: any) => p.userId === ana);
 assert.equal(teamAna.days[0].workedMs, anaDay.workedMs, "the team dashboard shows the same numbers as one person's analytics");
 assert.equal((await teamOf(lee)).people.length, (await teamOf(admin)).people.length, "a lead sees everyone");
 await assert.rejects(() => teamOf(ana), /admins and leads/, "a plain user cannot see the team");
 await assert.rejects(() => track("analytics", { actorId: admin, userId: ana, from: day, to: "2020-01-01" }), /30 days/);
+const wide = { from: trackingDay(now - 2 * 86400000), to: day };
+const wideTeam = (await track("team", { actorId: admin, ...wide })).people.find((p: any) => p.userId === ana);
+assert.deepEqual([wideTeam.days.length, wideTeam.days[0].workedMs, wideTeam.days[2].workedMs], [3, 0, anaDay.workedMs], "days without a rollup are filled with zeros");
+const wideGroup = await track("group", { actorId: admin, ...wide });
+assert.deepEqual([wideGroup.days.map((d: any) => d.date), wideGroup.days[0].people, wideGroup.days[0].workedMs], [wideTeam.days.map((d: any) => d.date), 0, 0]);
+const groupOfDay = (actorId: string) => track("group", { actorId, from: day, to: day });
+const grp = await groupOfDay(lee);
+assert.equal(grp.people.find((p: any) => p.userId === ana).workedMs, anaDay.workedMs, "the group totals match one person's analytics");
+assert.equal(grp.days[0].workedMs, grp.people.reduce((sum: number, p: any) => sum + p.workedMs, 0), "day totals add up the people");
+assert.deepEqual([grp.days[0].people, grp.people.find((p: any) => p.userId === ana).daysActive], [grp.people.filter((p: any) => p.daysActive > 0).length, 1]);
+assert.equal(grp.people.every((p: any) => typeof p.hasTimeline === "boolean"), true, "everyone active is listed, with or without activity");
+assert.equal(grp.domains.length > 0 && grp.categories.length > 0, true);
+await assert.rejects(() => groupOfDay(ana), /admins and leads/, "a plain user cannot see the group");
+// Linkedin pages, merged across browsers, readable by lead; a plain user gets only their own.
+const li = (path: string, over: Row = {}) => page(path, { domain: "linkedin.com", title: "LinkedIn", foregroundMs: 30000, activeMs: 30000, idleMs: 0, ...over });
+await uploadPages("ana-token", [li("/in/jane-doe"), li("/talent/hire/1/profile"), li("/in/*", { foregroundMs: 5000, activeMs: 5000 })]);
+await uploadPages("ana-token-2", [li("/in/jane-doe", { clicks: 2 })]);
+await uploadPages("lee-token", [li("/jobs/view/123")]);
+const linkedinOf = (actorId: string, userId?: string) => track("linkedin", { actorId, from: row.date, to: row.date, ...(userId ? { userId } : {}) });
+const visits = (await linkedinOf(lee, ana)).pages;
+assert.deepEqual(visits.map((p: any) => [p.kind, p.path, p.foregroundMs, p.url]), [["profile", "/in/jane-doe", 60000, "https://www.linkedin.com/in/jane-doe"], ["profile", "/talent/hire/1/profile", 30000, "https://www.linkedin.com/talent/hire/1/profile"], ["profile", "/in/*", 5000, null]], "merged across browsers, masked addresses have no url");
+assert.equal(visits[0].clicks, 3);
+assert.deepEqual((await linkedinOf(ana, lee)).pages.map((p: any) => p.kind), ["profile", "profile", "profile"], "a user asking for someone else gets only their own");
+await assert.rejects(() => linkedinOf(admin), /Choose a person/);
+assert.deepEqual(["/in/jane", "/in/jane?x=1", "/talent/search", "/recruiter/x", "/jobs/view/1", "/hiring/x", "/feed/", "/in", "/jobsearch", "/talent/profile/ABC", "/talent/hire/1/profile/x", "/talent/hire/1/projects", "/talent/hire/2186070122/discover/applicants/profile/AEMAxyz"].map(linkedinKind), ["profile", "profile", "recruiter", "recruiter", "job", "job", "other", "other", "other", "profile", "profile", "recruiter", "profile"]);
+assert.deepEqual([pageUrl("linkedin.com", "/in/jane"), pageUrl("youtube.com", "/watch?v=a"), pageUrl("x.com", "/a/*"), pageUrl("x.com", "/*other*"), pageUrl("mail.google.com", ""), pageUrl("mail.google.com", "/mail/u/0/"), pageUrl("x.com", "")], ["https://linkedin.com/in/jane", "https://youtube.com/watch?v=a", null, null, null, null, null]);
+const rollBase = { foregroundMs: 0, activeMs: 0, idleMs: 0, clicks: 0, scrolls: 0, movementSeconds: 0, date: "2026-02-01", lastSeen: 1 };
+const roll = dayRollup([{ ...rollBase, domain: "linkedin.com", foregroundMs: 9000, activeMs: 9000, clicks: 2 }, { ...rollBase, domain: "uk.linkedin.com", foregroundMs: 1000, activeMs: 1000 }, { ...rollBase, domain: "youtube.com", foregroundMs: 4000, activeMs: 4000 }, ...Array.from({ length: 20 }, (_, i) => ({ ...rollBase, domain: `s${i}.example.org`, foregroundMs: 10 + i, activeMs: 10 + i }))], [], "2026-02-01");
+assert.deepEqual([roll.workedMs, roll.recruitingMs, roll.clicks, roll.topDomains.length, roll.topDomains[0].domain], [14000 + 20 * 10 + 190, 10000, 2, 15, "linkedin.com"]);
+assert.deepEqual(roll.categories.map(c => [c.category, c.foregroundMs]).sort(), [["Entertainment", 4000], ["Other", 390], ["Recruiting", 10000]]);
+assert.deepEqual(dayRollup([], [], "2026-02-01"), { date: "2026-02-01", workedMs: 0, insideMs: 0, outsideMs: 0, awayMs: 0, clicks: 0, scrolls: 0, movementSeconds: 0, hasTimeline: false, taMs: 0, recruitingMs: 0, categories: [], topDomains: [] });
 assert.deepEqual([categoryOf("linkedin.com"), categoryOf("www.uk.linkedin.com"), categoryOf("mail.google.com"), categoryOf("google.com"), categoryOf("example.org")], ["Recruiting", "Recruiting", "Email", "Other", "Other"]);
 assert.deepEqual(dateRange("2026-01-30", "2026-02-02"), ["2026-01-30", "2026-01-31", "2026-02-01", "2026-02-02"]);
 const base = { foregroundMs: 0, activeMs: 0, idleMs: 0, clicks: 0, scrolls: 0, movementSeconds: 0, lastSeen: 0 };
@@ -284,6 +321,7 @@ await assert.rejects(() => track("pair", { actorId: admin, tokenHash: "admin-tok
 // Deactivation and revocation stop uploads and reports.
 const anaRow = table("users").find(u => u._id === ana)!;
 anaRow.isActive = false;
+assert.equal((await teamOf(admin)).people.some((p: any) => p.userId === ana) || (await groupOfDay(admin)).people.some((p: any) => p.userId === ana), false, "deactivated people are left out of the team and group");
 assert.equal((await upload("ana-token", [row])).ok, false, "deactivated accounts cannot upload");
 await assert.rejects(() => track("report", { actorId: ana, date: row.date }), /unavailable/);
 anaRow.isActive = true;
@@ -305,6 +343,7 @@ assert.equal(table("trackingDevices").some(d => d.userId === lee), false, "their
 assert.equal(table("trackingRows").some(r => r.userId === ana), true, "other users keep their data");
 assert.equal(table("trackingPages").some(p => p.userId === lee), false, "their pages are deleted");
 assert.equal(table("trackingPages").some(p => p.userId === ana), true, "other users keep their pages");
+assert.equal(table("trackingDaily").some(d => d.userId === lee), false, "their rollups are deleted");
 assert.equal(table("trackingTimeline").some(s => s.userId === lee) || table("trackingClicks").some(c => c.userId === lee), false, "their timeline and clicks are deleted");
 assert.equal(table("trackingTimeline").some(s => s.userId === ana), true, "other users keep their timeline");
 assert.equal((await upload("lee-token", [row])).ok, false, "a removed user's browser cannot upload");
@@ -329,6 +368,41 @@ assert.equal(scheduled.length, 1, "a full batch schedules another purge right aw
 await track("purgeExpired", {});
 assert.equal(table("trackingClicks").some(c => c.at < now - 31 * 86400000), false, "the next run clears the rest");
 assert.equal(scheduled.length, 1);
+// Rollups: purged after 31 days, refreshed only for recently synced browsers, and backfilled where missing.
+table("trackingDaily").push({ ...table("trackingDaily")[0], _id: "oldDaily", date: trackingDay(now - 40 * 86400000) });
+await track("purgeExpired", {});
+assert.equal(table("trackingDaily").some(d => d._id === "oldDaily"), false, "old rollups are purged");
+assert.equal(table("trackingDaily").some(d => d.userId === ana), true, "recent rollups stay");
+// Uploads mark their dates dirty; the cron rebuilds exactly those dates (even old ones) and clears the mark.
+const old = trackingDay(now - 3 * 86400000);
+await track("rollupRecent", {});
+assert.equal((await upload("admin-token", [{ ...row, date: old, lastSeen: Date.parse(`${old}T12:00:00+05:30`) }])).ok, true);
+await track("upload", { tokenHash: "admin-token", rows: [], enabled: true });
+scheduled.length = 0;
+await track("rollupRecent", {});
+assert.deepEqual(scheduled.map(s => [(s[2] as Row).userId, (s[2] as Row).date]).sort(), [[admin, old]], "only the date that changed, however old");
+await track("rollupRecent", {});
+assert.equal(scheduled.length, 1, "an idle cron does nothing");
+await track("rollupOne", { userId: admin, date: old });
+const stamp = table("trackingDaily").find(d => d.userId === admin && d.date === old)!;
+stamp.updatedAt = 1;
+await track("rollupOne", { userId: admin, date: old });
+assert.equal(stamp.updatedAt, 1, "an unchanged day is not rewritten");
+// Backfill: one person per run, then the next.
+scheduled.length = 0;
+const queued = await track("backfillDaily", {});
+assert.equal(queued, scheduled.filter(s => (s[2] as Row).date).length);
+assert.equal(scheduled.filter(s => (s[2] as Row).date).length <= 31, true);
+assert.equal(scheduled.some(s => (s[2] as Row).userId === table("users")[0]._id && (s[2] as Row).date === day), table("trackingDaily").every(d => d.userId !== table("users")[0]._id || d.date !== day), "days that have a rollup are not queued again");
+assert.equal(scheduled.filter(s => !(s[2] as Row).date).length, table("users").length > 1 ? 1 : 0, "it schedules itself for the next person");
+scheduled.length = 0;
+assert.equal(await track("backfillDaily", { force: true, skip: table("users").length - 1 }), 31, "force rebuilds days that already have a rollup");
+assert.equal(scheduled.length, 31, "the last person has no next run");
+assert.equal(await track("backfillDaily", { skip: 99 }), 0);
+// A rollup for a removed person is ignored.
+await track("rollupOne", { userId: lee, date: day });
+assert.equal(table("trackingDaily").some(d => d.userId === lee), false, "no rollup for a removed user");
+assert.equal(pageUrl("not a domain", "/x"), null);
 // Today plus 30 full past days can be viewed; the 31st day back cannot.
 assert.equal(validTrackingDate(trackingDay(now - 30 * 86400000), now), true);
 assert.equal(validTrackingDate(trackingDay(now - 31 * 86400000), now), false);
