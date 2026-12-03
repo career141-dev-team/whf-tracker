@@ -48,7 +48,7 @@ a { color: inherit; }
 .topbar { background: var(--surface); border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 20; }
 .topbar-inner { max-width: 1440px; margin: 0 auto; padding: 0 24px; min-height: 60px; display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 700; font-size: 15px; letter-spacing: -0.3px; margin-right: 8px; }
-.brand-mark { width: 28px; height: 28px; border-radius: 8px; background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 14px; }
+.brand-logo { height: 30px; width: auto; display: block; }
 .brand-text em { font-style: normal; font-weight: 500; color: var(--ink-soft); margin-left: 4px; font-size: 13px; }
 .nav-links { display: flex; align-items: stretch; gap: 4px; flex: 1; overflow-x: auto; }
 .nav-link { display: flex; align-items: center; padding: 18px 14px; text-decoration: none; font-size: 13.5px; font-weight: 500; color: var(--ink-soft); border-bottom: 2px solid transparent; white-space: nowrap; transition: color .15s, border-color .15s; }

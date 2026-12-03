@@ -25,8 +25,8 @@ export function Shell({ user, children, narrow }: { user: SessionUser; children:
       <header className="topbar">
         <div className="topbar-inner">
           <Link href="/" className="brand">
-            <span className="brand-mark" aria-hidden="true">C</span>
-            <span className="brand-text">career141 <em>TA Track</em></span>
+            <img src="/career141-logo.png" alt="Career141" className="brand-logo" />
+            <span className="brand-text"><em>TA Track</em></span>
           </Link>
           <nav className="nav-links" aria-label="Main navigation">
             {nav.map(item => {
