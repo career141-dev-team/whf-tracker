@@ -1,5 +1,7 @@
 "use client";
+import { useClerk } from "@clerk/nextjs";
 
 export function SignOut() {
-  return <button onClick={async () => { await fetch("/api/signout", { method: "POST" }); location.href = "/signin"; }}>Sign out</button>;
+  const { signOut } = useClerk();
+  return <button onClick={() => void signOut({ redirectUrl: "/signin" })}>Sign out</button>;
 }

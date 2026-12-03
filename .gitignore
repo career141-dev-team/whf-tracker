@@ -1,6 +1,9 @@
 node_modules
 .next
+.env
 .env.local
+.env.*.local
 deploy/local/.env.backend.local
 tsconfig.tsbuildinfo
 next-env.d.ts
+career141-browser-tracker
