@@ -6,4 +6,4 @@ node_modules
 deploy/local/.env.backend.local
 tsconfig.tsbuildinfo
 next-env.d.ts
-career141-browser-tracker
+

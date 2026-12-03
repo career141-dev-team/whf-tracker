@@ -82,11 +82,11 @@ export function Timeline({ date, userId, refreshed }: { date: string; userId: st
       <span className="at">{time(item.segment.start)}</span>{browser && item.segment.client && <span className="badge">{item.segment.client}</span>}{" "}
       {item.segment.kind === "page"
         ? <><strong>{item.segment.domain}</strong>{item.segment.path && <> · {pageUrl(item.segment.domain, item.segment.path) ? <a href={pageUrl(item.segment.domain, item.segment.path)!} target="_blank" rel="noopener noreferrer">{pageName(item.segment)}</a> : pageName(item.segment)}</>}</>
-        : <strong>{item.segment.kind === "outside" ? "Outside browser" : "Away"}</strong>}
+        : <strong>{item.segment.kind === "outside" ? "Outside browser" : item.segment.kind === "lunch" ? "Lunch break" : item.segment.kind === "break" ? "Short break" : "Away"}</strong>}
       {" "}— {duration(item.segment.end - item.segment.start)}
       <div className="faint">{item.segment.kind === "page"
         ? `${mouse(item.segment)} · ${item.segment.clicks} click${item.segment.clicks === 1 ? "" : "s"}${item.segment.idleMs ? ` · inactive ${duration(item.segment.idleMs)}` : ""}`
-        : item.segment.kind === "outside" ? "Keyboard or mouse in use in another app" : "No keyboard or mouse use, or screen locked"} · until {time(item.segment.end)}</div>
+        : item.segment.kind === "outside" ? "Keyboard or mouse in use in another app" : item.segment.kind === "lunch" ? "Marked as lunch in extension" : item.segment.kind === "break" ? "Marked as break in extension" : "No keyboard or mouse use, or screen locked"} · until {time(item.segment.end)}</div>
       {item.clicks.length > 0 && <ol>{item.clicks.map(c => <Click key={`${c.at}${c.label}`} click={c} browser={false} />)}</ol>}
     </li>)}</ol>
     {error && <p role="alert" className="alert">{error}</p>}

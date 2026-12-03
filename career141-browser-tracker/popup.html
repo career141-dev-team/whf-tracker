@@ -1,16 +1,72 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Work From Home Tracker</title><link rel="stylesheet" href="style.css"></head>
-<body class="popup"><main>
-<div class="eyebrow">CAREER141</div><h1>Work From Home Tracker</h1>
-<p id="status" class="status" role="status">Loading…</p><p id="account"></p>
-<label for="email">Career141 email</label><input id="email" type="email" autocomplete="email" placeholder="you@career141.com">
-<details><summary>Connection settings</summary><label for="origin">Work From Home Tracker address</label><input id="origin" type="url" value="https://wfh.career141.com"><p class="muted">Use the address where you open the Work From Home Tracker website.</p></details>
-<p id="destination" class="muted"></p>
-<div id="access" class="notice" hidden><strong>Website access is off.</strong> This browser does not let the tracker see websites, so nothing is tracked. Choose Allow access. In Safari: Settings → Extensions → Work From Home Tracker → Always Allow on Every Website.<div class="actions"><button id="allow">Allow access</button></div></div>
-<p id="clock" class="notice" role="alert" hidden></p>
-<div id="upgrade" class="notice" hidden><strong>New: activity timeline.</strong> Tick the box below to also share a timeline of your activity, including what you click and time spent outside the browser, then choose Accept. Until then the timeline is not shared.<div class="actions"><button id="accept">Accept</button></div></div>
-<label class="check"><input id="consent" type="checkbox"><span>I agree to share website domains, the pages I visit on them (page address without search terms or #fragments, and the page title), foreground/idle time (from keyboard and mouse use, never which keys), mouse activity counts, a timeline of my activity with the time and label of each link or button I click (for example "Send InMail" or a name shown on a link) and its page address, and whether I am using the computer outside the browser or away (not which app), with the Work From Home Tracker, where admins and leads can see them, until I pause. Gmail, Yahoo Mail and password sites are shared as time only; Outlook is shared by folder (such as inbox or calendar) without email subjects. Clicks on Gmail, Yahoo Mail, Outlook and password sites keep no label. Typed text, form fields and messages are not collected.</span></label>
-<div class="actions"><button id="start">Start tracking</button><button id="pause" class="secondary">Pause</button></div>
-<p id="sync" role="status"></p><p id="error" role="alert"></p>
-<footer>Uses the account already signed in on your Work From Home Tracker website tab. Refresh already-open websites after installing or reloading. Private windows are excluded.</footer>
-</main><script src="popup.js" type="module"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Work From Home Tracker</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="popup">
+  <main>
+    <div class="eyebrow">CAREER141</div>
+    <h1>Work From Home Tracker</h1>
+
+    <div id="status-pill" class="status-pill" data-state="signed-out">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="status" role="status">Loading…</span>
+    </div>
+    <p id="account" class="account muted" hidden></p>
+
+    <div id="email-group">
+      <label for="email">Career141 email</label>
+      <input id="email" type="email" autocomplete="email" placeholder="you@career141.com">
+    </div>
+
+    <div id="access" class="notice" hidden>
+      <strong>Website access is off.</strong> Click Allow access so the tracker can run.
+      <div class="actions"><button id="allow">Allow access</button></div>
+    </div>
+
+    <p id="clock" class="notice" role="alert" hidden></p>
+
+    <div id="upgrade" class="notice" hidden>
+      <strong>Task tracking update:</strong> Tick the box below and click Accept to enable task-level tracking.
+      <div class="actions"><button id="accept">Accept</button></div>
+    </div>
+
+    <div id="consent-group" class="consent-group">
+      <label class="check">
+        <input id="consent" type="checkbox">
+        <span>I agree to share visited sites, page titles, task context, active/idle time, and click activity with Career141 WFH Tracker while tracking is on.</span>
+      </label>
+      <details class="privacy-details">
+        <summary>What's shared &amp; excluded</summary>
+        <p>Shares domains, page paths (without search or #hash parameters), page titles, active section/tab headings for task timing, active/idle time, and click labels. Typed text, passwords, and email contents (Gmail, Yahoo, Outlook subjects) are never collected.</p>
+      </details>
+    </div>
+
+    <div class="actions">
+      <button id="start">Start tracking</button>
+      <button id="pause" class="secondary">Pause</button>
+    </div>
+
+    <div id="break-actions" class="actions break-actions" hidden>
+      <button id="lunch" class="secondary">Lunch</button>
+      <button id="short-break" class="secondary">Break</button>
+      <button id="end-break" hidden>Back to work</button>
+    </div>
+
+    <p id="sync" class="sync" role="status"></p>
+    <p id="error" role="alert"></p>
+
+    <details class="settings">
+      <summary>Connection settings</summary>
+      <label for="origin">Tracker URL</label>
+      <input id="origin" type="url" value="https://wfh.career141.com">
+      <p id="destination" class="muted small"></p>
+    </details>
+
+    <footer>Sign in on wfh.career141.com first. Incognito windows are not tracked.</footer>
+  </main>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>
