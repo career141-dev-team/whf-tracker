@@ -2,7 +2,7 @@ name: Deploy WFH Tracker
 
 on:
   push:
-    branches: [main]
+    branches: [production]
   workflow_dispatch:
 
 jobs:
@@ -31,6 +31,7 @@ jobs:
           script: |
             set -e
             cd /opt/wfh-tracker
-            git pull --ff-only origin main
+            git fetch origin production
+            git checkout -B production origin/production
             docker compose --env-file .env.prod up -d --build web
             docker exec wfh-prod-web npx convex dev --once
