@@ -9,6 +9,8 @@ import { Jobs } from "./Jobs";
 import { Team } from "./Team";
 import { GroupView } from "./GroupView";
 import { Linkedin } from "./Linkedin";
+import { Tasks } from "./Tasks";
+import { IdleAnalysis } from "./IdleAnalysis";
 
 const STEP = 50;
 
@@ -20,7 +22,7 @@ export function Report({ people }: { people: { id: string; name: string; active:
   const [loading, setLoading] = useState(true);
   const [updated, setUpdated] = useState(0);
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [view, setView] = useState<"live" | "sites" | "charts" | "linkedin" | "team">("live");
+  const [view, setView] = useState<"live" | "sites" | "tasks" | "idle" | "charts" | "linkedin" | "team">("live");
   const [span, setSpan] = useState(1);
   // Team-wide views read rollups only: they skip the live report and reload on a 5-minute tick or a manual refresh.
   const [tick, setTick] = useState(0);
@@ -103,6 +105,8 @@ export function Report({ people }: { people: { id: string; name: string; active:
     </div>
     <div className="tabs" role="group" aria-label="Log view">
       <button aria-pressed={view === "live"} onClick={() => setView("live")}>Real-time</button>
+      <button aria-pressed={view === "tasks"} onClick={() => setView("tasks")}>Tasks</button>
+      <button aria-pressed={view === "idle"} onClick={() => setView("idle")}>Idle &amp; Breaks</button>
       <button aria-pressed={view === "sites"} onClick={() => setView("sites")}>By website</button>
       <button aria-pressed={view === "charts"} onClick={() => setView("charts")}>Analytics</button>
       <button aria-pressed={view === "linkedin"} onClick={() => setView("linkedin")}>LinkedIn</button>
@@ -112,6 +116,10 @@ export function Report({ people }: { people: { id: string; name: string; active:
     {!groupMode && <div className="cards">{cards.map(([label, field, hint]) => <div className="card" key={field}><span className="soft" title={hint}>{label}</span><strong>{report ? duration(total(field)) : "—"}</strong></div>)}</div>}
     {!groupMode && <p role="status" className="soft">{report ? `${recent} browser${recent === 1 ? "" : "s"} recently syncing${browsers.length ? ` (tracking in: ${browsers.join(", ")})` : ""} · Last upload: ${lastSync ? new Date(lastSync).toLocaleString("en-GB", { timeZone: "Asia/Colombo" }) : "No uploads yet"}` : loading ? "Loading tracking data…" : "Report unavailable"}</p>}
     {view === "team" ? <Team refreshed={rollup} onPick={id => { setReport(null); setUserId(id); setView("charts"); }} />
+    : view === "tasks" ? <Tasks date={date} userId={userId} refreshed={updated + manual} span={span} onSpan={setSpan} />
+    : view === "idle" ? people.length > 0 && !userId
+      ? <div className="table-wrap"><p className="empty">Choose a person to see their idle &amp; break sessions.</p></div>
+      : <IdleAnalysis date={date} userId={userId} refreshed={updated + manual} span={span} onSpan={setSpan} />
     : view === "charts" ? people.length > 0 && !userId
       ? <GroupView date={date} refreshed={rollup} span={span} onSpan={setSpan} onPick={id => { setReport(null); setUserId(id); }} />
       : <Analytics date={date} userId={userId} refreshed={updated + manual} span={span} onSpan={setSpan} />

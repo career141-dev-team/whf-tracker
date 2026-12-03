@@ -32,12 +32,24 @@ export default defineSchema({
   }).index("by_device_date_domain_path", ["deviceId", "date", "domain", "path"])
     .index("by_user_date_domain", ["userId", "date", "domain"])
     .index("by_lastSeen", ["lastSeen"]),
-  // The real-time view: one row per stretch on a page, outside the browser, or away.
+  // The real-time view: one row per stretch on a page, outside the browser, away, or on break.
   trackingTimeline: defineTable({
     deviceId: v.id("trackingDevices"), userId: v.id("users"), date: v.string(), start: v.number(), end: v.number(),
-    kind: v.union(v.literal("page"), v.literal("outside"), v.literal("away")), domain: v.string(), path: v.string(), title: v.string(),
+    kind: v.union(v.literal("page"), v.literal("outside"), v.literal("away"), v.literal("lunch"), v.literal("break")), domain: v.string(), path: v.string(), title: v.string(),
+    task: v.optional(v.string()),
+    classifiedAs: v.optional(v.union(v.literal("lunch"), v.literal("approved_break"))),
     activeMs: v.number(), idleMs: v.number(), movementSeconds: v.number(), clicks: v.number(),
   }).index("by_device_start", ["deviceId", "start"]).index("by_user_date", ["userId", "date", "start"]).index("by_end", ["end"]),
+  // One row per standardized TA task, per browser, domain and day.
+  trackingTasks: defineTable({
+    deviceId: v.id("trackingDevices"), userId: v.id("users"), date: v.string(),
+    task: v.string(), domain: v.string(),
+    foregroundMs: v.number(), activeMs: v.number(), idleMs: v.number(),
+    clicks: v.number(), sessions: v.number(), lastSeen: v.number(),
+  }).index("by_device_date_task_domain", ["deviceId", "date", "task", "domain"])
+    .index("by_user_date", ["userId", "date"])
+    .index("by_date", ["date"])
+    .index("by_lastSeen", ["lastSeen"]),
   // One row per click, with the clicked link or button label.
   trackingClicks: defineTable({
     deviceId: v.id("trackingDevices"), userId: v.id("users"), date: v.string(), at: v.number(),

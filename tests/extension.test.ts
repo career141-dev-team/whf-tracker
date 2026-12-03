@@ -57,7 +57,7 @@ const context = { ...core, chrome, console, URL, URLSearchParams, TextEncoder, U
   },
 };
 const source = readFileSync(new URL("../career141-browser-tracker/background.js", import.meta.url), "utf8").replace(/^import .*?;\s*/, "");
-vm.runInNewContext(source, context);
+vm.runInNewContext(source, { ...context });
 const popup = { url: "chrome-extension://test/popup.html" };
 const website = { url: "https://web.whatsapp.com/", tab: { id: 10, incognito: false } };
 const send = (message: any, sender: any = popup): Promise<any> => new Promise(resolve => {
@@ -236,5 +236,28 @@ focused = false; clock += 10000; await send({ type: "status" }); clock += 10000;
 assert.equal(storage.tracker.timeline.some((s: any) => s.kind !== "page"), false, "without an idle API, time outside the browser is not guessed");
 assert.equal(uploads.length > sentBefore, true, "uploads continue");
 assert.deepEqual([uploads.at(-1).body.client, uploads.at(-1).body.hostAccess], ["Safari · macOS", false]);
+
+// Task context detection & lunch/break mode.
+assert.equal(core.taskOf("aura.career141.com", "/candidates/123", "CV Upload | Attach Resume"), "cv_upload");
+assert.equal(core.taskOf("new.career141.com", "/openings/45/jd", "Job Description"), "jd_prep");
+assert.equal(core.taskOf("tasystem.career141.com", "/snippets/new", "Create Snippet"), "snippet_create");
+assert.equal(core.taskOf("www.linkedin.com", "/talent/post", "Create Recruiter Post"), "linkedin_recruiter_post");
+assert.equal(core.taskOf("www.facebook.com", "/groups/jobs123", "Create Post"), "social_media_post");
+
+vm.runInNewContext(source, { ...context });
+Object.assign(storage.tracker, { enabled: true, consentVersion: core.CONSENT_VERSION, tasks: {}, timeline: [], cursor: null, breakMode: "" });
+activeUrl = "https://aura.career141.com/candidates/99"; activeTitle = "Candidate Profile"; focused = true; idleState = "active";
+await send({ type: "status" });
+clock += 15000;
+await send({ type: "activity", clicks: 2, scrolls: 0, movementSeconds: 3, events: [], context: "Salary Details | Expected CTC" }, { url: activeUrl, tab: { id: 10, incognito: false } });
+clock += 15000;
+await send({ type: "status" });
+assert.equal(Object.values(storage.tracker.tasks).some((r: any) => r.task === "salary_details" && r.domain === "aura.career141.com" && r.foregroundMs === 15000 && r.clicks === 2), true, "task time and clicks are accumulated");
+await send({ type: "start-break", breakType: "lunch" });
+assert.equal(storage.tracker.breakMode, "lunch");
+clock += 20000;
+await send({ type: "end-break" });
+assert.equal(storage.tracker.breakMode, "");
+assert.equal(storage.tracker.timeline.some((s: any) => s.kind === "lunch" && s.end - s.start === 20000), true, "lunch break recorded on timeline");
 
 console.log("Extension: sign-in checks, activity upload, offline retry, pause and restart passed.");

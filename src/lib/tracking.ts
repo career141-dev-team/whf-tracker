@@ -1,6 +1,6 @@
 // The page rules live in the extension; the server re-checks everything it receives with the same code.
-import { pageOf, titleAllowed, cleanLabel, TA_DOMAINS } from "../../career141-browser-tracker/core.js";
-export { TA_DOMAINS };
+import { pageOf, titleAllowed, cleanLabel, TA_DOMAINS, TASK_CATALOG, TASK_IDS } from "../../career141-browser-tracker/core.js";
+export { TA_DOMAINS, TASK_CATALOG, TASK_IDS };
 
 // Today plus 30 full past days, so the oldest day shown is never partly deleted.
 export const TRACKING_RETENTION_MS = 31 * 86400000;
@@ -26,14 +26,21 @@ export interface TrackingReport {
   /** `client` is the browser and system ("Safari · macOS"); `hostAccess` false means the browser blocks the extension from seeing websites. */
   devices: { userId: string; lastSyncAt: number; enabled: boolean; pageDetail: boolean; client: string; hostAccess: boolean }[];
 }
-export type TimelineKind = "page" | "outside" | "away";
-/** One stretch of time: on one page, outside the browser, or away. */
+export type TimelineKind = "page" | "outside" | "away" | "lunch" | "break";
+export type BreakClassification = "lunch" | "approved_break";
+/** One stretch of time: on one page, outside the browser, away, or on break. */
 export interface TimelineSegment {
   date: string; start: number; end: number; kind: TimelineKind;
   domain: string; path: string; title: string;
+  task?: string; classifiedAs?: BreakClassification;
   activeMs: number; idleMs: number; movementSeconds: number; clicks: number;
   /** Which browser sent it, on reads only. */
   client?: string;
+}
+export interface TaskRow {
+  date: string; task: string; domain: string;
+  foregroundMs: number; activeMs: number; idleMs: number;
+  clicks: number; sessions: number; lastSeen: number;
 }
 /** One click: where, and the clicked link or button label. `link` is the destination as domain + path. */
 export interface ClickEvent { date: string; at: number; domain: string; path: string; label: string; link: string; client?: string }
@@ -110,6 +117,25 @@ function normalPath(domain: string, path: unknown) {
 const recent = (time: unknown, now: number): time is number =>
   Number.isSafeInteger(time) && (time as number) >= now - TRACKING_RETENTION_MS && (time as number) <= now + 60000;
 
+/** Task rows are dropped one by one when refused, like pages. */
+export function validateTaskRows(input: unknown = [], now = Date.now()): TaskRow[] {
+  if (!Array.isArray(input) || input.length > 200) throw new Error("Send at most 200 task rows at a time.");
+  return input.flatMap(value => {
+    try {
+      const r = (value ?? {}) as TaskRow;
+      if (typeof r.date !== "string" || !validTrackingDate(r.date, now)) throw new Error("Invalid task date.");
+      if (typeof r.task !== "string" || !TASK_IDS.has(r.task)) throw new Error("Invalid task.");
+      if (!validDomain(r.domain)) throw new Error("Invalid task domain.");
+      for (const f of ["foregroundMs", "activeMs", "idleMs", "clicks", "sessions", "lastSeen"] as const) {
+        if (!Number.isSafeInteger(r[f]) || r[f] < 0) throw new Error("Invalid task count.");
+      }
+      if (r.foregroundMs > 86400000 || r.activeMs + r.idleMs !== r.foregroundMs || r.clicks > 10000000 || r.sessions > 100000) throw new Error("Invalid task totals.");
+      if (r.lastSeen < now - TRACKING_RETENTION_MS || r.lastSeen > now + 60000) throw new Error("Invalid task timestamp.");
+      return [{ date: r.date, task: r.task, domain: r.domain, foregroundMs: r.foregroundMs, activeMs: r.activeMs, idleMs: r.idleMs, clicks: r.clicks, sessions: r.sessions, lastSeen: r.lastSeen }];
+    } catch { return []; }
+  });
+}
+
 /** Timeline segments are dropped one by one when refused, like pages. */
 export function validateTimeline(input: unknown = [], now = Date.now()): TimelineSegment[] {
   if (!Array.isArray(input) || input.length > 100) throw new Error("Send at most 100 timeline segments at a time.");
@@ -118,7 +144,7 @@ export function validateTimeline(input: unknown = [], now = Date.now()): Timelin
 
 export function checkSegment(value: unknown, now = Date.now()): TimelineSegment {
   const s = (value ?? {}) as TimelineSegment;
-  if (!["page", "outside", "away"].includes(s.kind)) throw new Error("Invalid timeline kind.");
+  if (!["page", "outside", "away", "lunch", "break"].includes(s.kind)) throw new Error("Invalid timeline kind.");
   if (!recent(s.start, now) || !recent(s.end, now) || s.end < s.start || trackingDay(s.start) !== s.date) throw new Error("Invalid timeline time.");
   for (const field of ["activeMs", "idleMs", "movementSeconds", "clicks"] as const) if (!Number.isSafeInteger(s[field]) || s[field] < 0) throw new Error("Invalid timeline count.");
   if (s.activeMs + s.idleMs !== s.end - s.start || s.movementSeconds > (s.end - s.start) / 1000 + 60 || s.clicks > 1000000) throw new Error("Invalid timeline totals.");
@@ -126,7 +152,8 @@ export function checkSegment(value: unknown, now = Date.now()): TimelineSegment 
   if (page ? !validDomain(s.domain) || !normalPath(s.domain, s.path) : s.domain !== "" || s.path !== "") throw new Error("Send page paths only.");
   if (typeof s.title !== "string") throw new Error("Invalid page title.");
   const title = page && s.path && titleAllowed(s.domain) ? s.title.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200) : "";
-  return { date: s.date, start: s.start, end: s.end, kind: s.kind, domain: s.domain, path: s.path, title, activeMs: s.activeMs, idleMs: s.idleMs, movementSeconds: s.movementSeconds, clicks: s.clicks };
+  const task = page && typeof s.task === "string" && TASK_IDS.has(s.task) ? s.task : undefined;
+  return { date: s.date, start: s.start, end: s.end, kind: s.kind, domain: s.domain, path: s.path, title, ...(task ? { task } : {}), activeMs: s.activeMs, idleMs: s.idleMs, movementSeconds: s.movementSeconds, clicks: s.clicks };
 }
 
 export function validateClicks(input: unknown = [], now = Date.now()): ClickEvent[] {
@@ -263,7 +290,7 @@ export function dateRange(from: string, to: string) {
 }
 
 type Span = Pick<TimelineSegment, "date" | "kind" | "start" | "end" | "activeMs" | "idleMs">;
-const RANK = { page: 3, outside: 2, away: 1 };
+const RANK: Record<TimelineKind, number> = { page: 3, outside: 2, away: 1, lunch: 1, break: 1 };
 /**
  * Two browsers log the same minutes: while someone works in browser B, browser A logs "outside".
  * Each moment counts once, as the best kind any browser saw (page > outside > away), with that segment's share of active time.
@@ -294,7 +321,7 @@ export function summarize(rows: TrackingRow[], segments: Span[], dates: string[]
     const day = days.get(s.date);
     if (!day) continue;
     day.hasTimeline = true;
-    if (s.kind !== "away") day.workedMs += s.activeMs;
+    if (s.kind !== "away" && s.kind !== "lunch" && s.kind !== "break") day.workedMs += s.activeMs;
     if (s.kind === "page") day.insideMs += s.end - s.start;
     if (s.kind === "outside") day.outsideMs += s.end - s.start;
     day.awayMs += s.idleMs;
@@ -315,4 +342,66 @@ export function summarize(rows: TrackingRow[], segments: Span[], dates: string[]
     day.insideMs = own.reduce((sum, r) => sum + r.foregroundMs, 0);
   }
   return { days: [...days.values()], domains: [...domains.values()].sort((a, b) => b.foregroundMs - a.foregroundMs) };
+}
+
+export interface IdleSession {
+  id?: string;
+  date: string;
+  start: number;
+  end: number;
+  durationMs: number;
+  kind: "away" | "lunch" | "break";
+  classification: "lunch" | "approved_break" | "unclassified";
+}
+
+export interface IdleSummary {
+  totalIdleMs: number;
+  totalActiveMs: number;
+  lunchMs: number;
+  approvedBreakMs: number;
+  unclassifiedIdleMs: number;
+  idleFrequency: number;
+  extended10mCount: number;
+  extended10mMs: number;
+  extended15mCount: number;
+  extended15mMs: number;
+  extended20mCount: number;
+  extended20mMs: number;
+  sessions: IdleSession[];
+}
+
+export function summarizeIdleSessions(segments: (TimelineSegment & { _id?: string })[]): IdleSummary {
+  let totalActiveMs = 0, totalIdleMs = 0, lunchMs = 0, approvedBreakMs = 0, unclassifiedIdleMs = 0;
+  let extended10mCount = 0, extended10mMs = 0, extended15mCount = 0, extended15mMs = 0, extended20mCount = 0, extended20mMs = 0;
+  const sessions: IdleSession[] = [];
+  for (const s of segments) {
+    if (s.end <= s.start) continue;
+    if (s.kind === "page" || s.kind === "outside") {
+      totalActiveMs += s.activeMs;
+      totalIdleMs += s.idleMs;
+      unclassifiedIdleMs += s.idleMs;
+      continue;
+    }
+    const durationMs = s.end - s.start;
+    totalIdleMs += durationMs;
+    const classification: IdleSession["classification"] =
+      s.kind === "lunch" || s.classifiedAs === "lunch" ? "lunch" :
+      s.kind === "break" || s.classifiedAs === "approved_break" ? "approved_break" : "unclassified";
+    if (classification === "lunch") lunchMs += durationMs;
+    else if (classification === "approved_break") approvedBreakMs += durationMs;
+    else {
+      unclassifiedIdleMs += durationMs;
+      if (durationMs >= 20 * 60000) { extended20mCount++; extended20mMs += durationMs; }
+      else if (durationMs >= 15 * 60000) { extended15mCount++; extended15mMs += durationMs; }
+      else if (durationMs >= 10 * 60000) { extended10mCount++; extended10mMs += durationMs; }
+    }
+    sessions.push({ ...(s._id ? { id: String(s._id) } : {}), date: s.date, start: s.start, end: s.end, durationMs, kind: s.kind, classification });
+  }
+  sessions.sort((a, b) => b.start - a.start);
+  return {
+    totalIdleMs, totalActiveMs, lunchMs, approvedBreakMs, unclassifiedIdleMs,
+    idleFrequency: sessions.length,
+    extended10mCount, extended10mMs, extended15mCount, extended15mMs, extended20mCount, extended20mMs,
+    sessions,
+  };
 }

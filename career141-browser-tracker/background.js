@@ -1,4 +1,4 @@
-import { newState, domainOf, dayKey, settle, prune, pageOf, cleanTitle, pageRow, titleAllowed, cleanLabel, PAGE_CONSENT_VERSION, CONSENT_VERSION, MAX_CLICK_LOG } from './core.js';
+import { newState, domainOf, dayKey, settle, prune, pageOf, cleanTitle, pageRow, taskRow, taskOf, titleAllowed, cleanLabel, PAGE_CONSENT_VERSION, TIMELINE_CONSENT_VERSION, CONSENT_VERSION, TASK_IDS, MAX_CLICK_LOG } from './core.js';
 
 let queue = Promise.resolve();
 let lastUploadAttempt = 0;
@@ -124,6 +124,14 @@ async function sync(state, force = false) {
       for (const [key, row] of batch) sentPages[key] = row.lastSeen;
     }
     pairing.sentPages = Object.fromEntries(Object.keys(state.pages || {}).filter(key => sentPages[key] !== undefined).map(key => [key, sentPages[key]]));
+    const sentTasks = pairing.sentTasks || {};
+    const taskEntries = Object.entries(state.tasks || {}).filter(([key, row]) => sentTasks[key] !== row.lastSeen);
+    for (let offset = 0; offset < taskEntries.length; offset += 100) {
+      const batch = taskEntries.slice(offset, offset + 100);
+      await upload(pairing, [], state.enabled, [], pageDetail, { tasks: batch.map(([, { name, ...row }]) => row) });
+      for (const [key, row] of batch) sentTasks[key] = row.lastSeen;
+    }
+    pairing.sentTasks = Object.fromEntries(Object.keys(state.tasks || {}).filter(key => sentTasks[key] !== undefined).map(key => [key, sentTasks[key]]));
     // A segment is re-sent whenever it grows; the server keeps the latest copy by its start time.
     const sentTimeline = pairing.sentTimeline || {};
     const version = segment => `${segment.end}/${segment.clicks}/${segment.movementSeconds}`;
@@ -158,6 +166,8 @@ async function read() {
   const state = (await chrome.storage.local.get('tracker')).tracker || newState();
   // Older versions stored neither: they keep recording domains only until the new notice is accepted.
   state.pages ||= {};
+  state.tasks ||= {};
+  state.breakMode ||= '';
   state.consentVersion ||= 0;
   state.timeline ||= [];
   state.clickLog ||= [];
@@ -187,9 +197,10 @@ async function selected() {
 async function badge(state) {
   // Tracking without the page notice accepted sends totals only, so it asks for attention.
   const needsNotice = state.enabled && (state.consentVersion < CONSENT_VERSION || !hostAccess);
-  await chrome.action.setBadgeText({ text: needsNotice ? '!' : state.enabled ? 'ON' : '' });
-  await chrome.action.setBadgeBackgroundColor({ color: needsNotice ? '#b35c00' : '#157347' });
-  await chrome.action.setTitle({ title: needsNotice ? !hostAccess ? 'TA tracking ON — open to allow access to websites' : 'TA tracking ON — open to accept the new tracking notice' : state.enabled ? 'TA tracking ON — click to pause' : 'TA tracking paused' });
+  const onBreak = state.enabled && Boolean(state.breakMode);
+  await chrome.action.setBadgeText({ text: needsNotice ? '!' : onBreak ? 'BRK' : state.enabled ? 'ON' : '' });
+  await chrome.action.setBadgeBackgroundColor({ color: needsNotice ? '#b35c00' : onBreak ? '#b45309' : '#157347' });
+  await chrome.action.setTitle({ title: needsNotice ? !hostAccess ? 'TA tracking ON — open to allow access to websites' : 'TA tracking ON — open to accept the new tracking notice' : onBreak ? `On ${state.breakMode} — open to resume` : state.enabled ? 'TA tracking ON — click to pause' : 'TA tracking paused' });
 }
 
 async function checkpoint(command, sender) {
@@ -212,16 +223,24 @@ async function checkpoint(command, sender) {
     if (command.consent !== true) throw new Error('Tick the notice box before accepting.');
     state.consentVersion = CONSENT_VERSION;
   }
-  if (command?.type === 'pause') state.enabled = false;
+  if (command?.type === 'pause') { state.enabled = false; state.breakMode = ''; }
+  if (command?.type === 'start-break' && state.enabled) { state.breakMode = command.breakType === 'lunch' ? 'lunch' : 'break'; }
+  if (command?.type === 'end-break') { state.breakMode = ''; }
   if (command?.type === 'clear') {
     Object.assign(state, newState());
   }
 
   const idle = await idleState(now);
-  if (state.enabled && tab) {
+  if (state.enabled && state.breakMode && state.consentVersion >= TIMELINE_CONSENT_VERSION) {
+    state.cursor = { at: now, active: false, breakType: state.breakMode };
+  } else if (state.enabled && tab) {
     // Page and title are kept only under the current notice; the full URL is never stored.
     const page = state.consentVersion >= PAGE_CONSENT_VERSION ? pageOf(tab.url) : null;
-    state.cursor = { tabId: tab.tabId, domain: tab.domain, page, title: page && titleAllowed(page.domain) ? cleanTitle(tab.title) : '', at: now, active: idle === 'active' };
+    const recentContext = state.lastContext && state.lastContext.domain === tab.domain && now - state.lastContext.at < 60000 ? state.lastContext.context : '';
+    const context = command?.type === 'activity' && typeof command.context === 'string' && sender?.tab?.id === tab.tabId ? command.context.slice(0, 200) : recentContext;
+    if (command?.type === 'activity' && sender?.tab?.id === tab.tabId) state.lastContext = { domain: tab.domain, context, at: now };
+    const task = state.consentVersion >= CONSENT_VERSION ? taskOf(tab.domain, page?.path || '', context) : '';
+    state.cursor = { tabId: tab.tabId, domain: tab.domain, page, title: page && titleAllowed(page.domain) ? cleanTitle(tab.title) : '', task, at: now, active: idle === 'active' };
     // Validate sender and foreground tab; never trust page-provided URLs.
     if (command?.type === 'activity' && idle === 'active' && sender?.tab?.id === tab.tabId && !sender.tab.incognito && domainOf(sender.url) === tab.domain) {
       const key = JSON.stringify([dayKey(now), state.name, tab.domain]);
@@ -231,6 +250,7 @@ async function checkpoint(command, sender) {
         clicks: 0, scrolls: 0, movementSeconds: 0, lastSeen: now
       };
       const pageBucket = page && pageRow(state, dayKey(now), tab.domain, page.path, state.cursor.title, now);
+      const taskBucket = task && TASK_IDS.has(task) ? taskRow(state, dayKey(now), task, tab.domain, now) : null;
       // settle() just ended the current timeline segment at now, so it is the last one.
       const segment = state.timeline.at(-1);
       const current = segment?.end === now && segment.kind === 'page' && segment.domain === tab.domain && segment.path === (page?.path || '') ? segment : null;
@@ -239,11 +259,13 @@ async function checkpoint(command, sender) {
         const amount = Number.isFinite(value) ? Math.max(0, Math.min(field === 'movementSeconds' ? 30 : 1000, Math.floor(value))) : 0;
         row[field] += amount;
         if (pageBucket) pageBucket[field] += amount;
+        if (taskBucket && field === 'clicks') taskBucket.clicks += amount;
         if (current && field !== 'scrolls') current[field] += amount;
       }
       row.lastSeen = now;
       if (pageBucket) pageBucket.lastSeen = now;
-      if (state.consentVersion >= CONSENT_VERSION && Array.isArray(command.events)) {
+      if (taskBucket) taskBucket.lastSeen = now;
+      if (state.consentVersion >= TIMELINE_CONSENT_VERSION && Array.isArray(command.events)) {
         // Labels and link targets only where page detail and titles are allowed (not webmail or Outlook).
         const detail = Boolean(page) && titleAllowed(tab.domain);
         for (const event of command.events.slice(0, 50)) {
@@ -254,7 +276,7 @@ async function checkpoint(command, sender) {
         if (state.clickLog.length > MAX_CLICK_LOG) state.clickLog.splice(0, state.clickLog.length - MAX_CLICK_LOG);
       }
     }
-  } else if (state.enabled && tab === false && state.consentVersion >= CONSENT_VERSION && chrome.idle) {
+  } else if (state.enabled && tab === false && state.consentVersion >= TIMELINE_CONSENT_VERSION && chrome.idle) {
     // Without an idle API (Safari) use outside the browser cannot be told from being away, so that time is left out.
     state.cursor = { at: now, active: idle === 'active' };
   }
@@ -300,7 +322,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     signIn(message).then(state => sendResponse({ ok: true, state })).catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
-  if (!['activity', 'start', 'pause', 'status', 'accept-page-detail'].includes(message.type)) return false;
+  if (!['activity', 'start', 'pause', 'status', 'accept-page-detail', 'start-break', 'end-break'].includes(message.type)) return false;
   serial(() => checkpoint(message, sender))
     .then(state => sendResponse({ ok: true, ...(message.type === 'activity' ? {} : { state }) }))
     .catch(error => sendResponse({ ok: false, error: error.message }));

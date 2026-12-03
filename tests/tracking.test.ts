@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as tracking from "../convex/tracking";
 import * as users from "../convex/users";
-import { canViewAll, categoryOf, linkedinKind, pageUrl, dayRollup, summarize, mergeSegments, taJob, validClient, dateRange, validateTrackingRows, validatePageRows, checkPageRow, validateTimeline, validateClicks, trackingDay, validTrackingDate } from "../src/lib/tracking";
+import { canViewAll, categoryOf, linkedinKind, pageUrl, dayRollup, summarize, summarizeIdleSessions, mergeSegments, taJob, validClient, dateRange, validateTrackingRows, validatePageRows, validateTaskRows, checkPageRow, validateTimeline, validateClicks, trackingDay, validTrackingDate } from "../src/lib/tracking";
 import { pageOf, titleAllowed } from "../career141-browser-tracker/core.js";
 
 // Run the real Convex handlers against an in-memory database.
@@ -406,4 +406,22 @@ assert.equal(pageUrl("not a domain", "/x"), null);
 // Today plus 30 full past days can be viewed; the 31st day back cannot.
 assert.equal(validTrackingDate(trackingDay(now - 30 * 86400000), now), true);
 assert.equal(validTrackingDate(trackingDay(now - 31 * 86400000), now), false);
+
+// Task row validation and idle/break session summary.
+const validTasks = validateTaskRows([
+  { date: day, task: "cv_upload", domain: "aura.career141.com", foregroundMs: 12000, activeMs: 10000, idleMs: 2000, clicks: 4, sessions: 1, lastSeen: now },
+  { date: day, task: "unknown_task", domain: "aura.career141.com", foregroundMs: 12000, activeMs: 12000, idleMs: 0, clicks: 0, sessions: 1, lastSeen: now },
+], now);
+assert.equal(validTasks.length, 1);
+assert.equal(validTasks[0].task, "cv_upload");
+
+const idleSum = summarizeIdleSessions([
+  { date: day, start: now - 3600000, end: now - 2400000, kind: "page", domain: "aura.career141.com", path: "/candidates", title: "", activeMs: 1100000, idleMs: 100000, movementSeconds: 0, clicks: 0 },
+  { date: day, start: now - 2400000, end: now - 1100000, kind: "away", domain: "", path: "", title: "", activeMs: 0, idleMs: 1300000, movementSeconds: 0, clicks: 0 },
+  { date: day, start: now - 1100000, end: now - 500000, kind: "lunch", domain: "", path: "", title: "", activeMs: 0, idleMs: 600000, movementSeconds: 0, clicks: 0 },
+]);
+assert.equal(idleSum.idleFrequency, 2);
+assert.equal(idleSum.extended20mCount, 1);
+assert.equal(idleSum.lunchMs, 600000);
+
 console.log("Tracking backend: roles, validation, pairing, deduplication, report access, revocation and retention passed.");
