@@ -240,7 +240,7 @@ assert.deepEqual([uploads.at(-1).body.client, uploads.at(-1).body.hostAccess], [
 // Task context detection & lunch/break mode.
 assert.equal(core.taskOf("aura.career141.com", "/candidates/123", "CV Upload | Attach Resume"), "cv_upload");
 assert.equal(core.taskOf("new.career141.com", "/openings/45/jd", "Job Description"), "jd_prep");
-assert.equal(core.taskOf("tasystem.career141.com", "/snippets/new", "Create Snippet"), "snippet_create");
+assert.equal(core.taskOf("ta-system.career141.com", "/snippets/new", "Create Snippet"), "snippet_create");
 assert.equal(core.taskOf("www.linkedin.com", "/talent/post", "Create Recruiter Post"), "linkedin_recruiter_post");
 assert.equal(core.taskOf("www.linkedin.com", "/search/results/people/", "Search"), "linkedin_search");
 assert.equal(core.taskOf("www.linkedin.com", "/in/john-doe/", "Profile"), "candidate_research");

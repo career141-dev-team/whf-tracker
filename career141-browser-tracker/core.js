@@ -5,7 +5,7 @@ export const PAGE_RETENTION_MS = 7 * 86400000;
 export const MAX_PAGES_PER_DOMAIN = 200;
 // Our own sites (career141.com and every subdomain: TA System, ops, ...) keep full page ids and up to 1000 pages a day.
 export const OWN_DOMAINS = ['career141.com'];
-export const TA_DOMAINS = ['ta-system.career141.com', 'tasystem.career141.com', 'new.career141.com', 'aura.career141.com'];
+export const TA_DOMAINS = ['ta-system.career141.com', 'new.career141.com', 'aura.career141.com'];
 const MAX_TA_PAGES = 1000;
 export const OTHER_PAGES = '/*other*';
 // Notice version that covers page addresses and titles.
