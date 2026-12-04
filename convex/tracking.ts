@@ -7,6 +7,7 @@ import { canViewAll, validClient, TA_DOMAINS, validateTrackingRows, validatePage
 
 // Convex returns object keys sorted, so compare with sorted keys.
 const canon = (value: unknown) => JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : 1)) : v);
+const serviceRoleArg = v.optional(v.union(v.literal("admin"), v.literal("user")));
 export const pair = internalMutation({
   args: { actorId: v.string(), tokenHash: v.string() },
   handler: async (ctx, args) => {
@@ -66,12 +67,12 @@ export const upload = internalMutation({
 });
 
 export const report = internalQuery({
-  args: { actorId: v.string(), date: v.string(), userId: v.optional(v.id("users")) },
+  args: { actorId: v.string(), date: v.string(), userId: v.optional(v.id("users")), serviceRole: serviceRoleArg },
   handler: async (ctx, args) => {
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.date)) throw new Error("Choose a date within the last 30 days.");
     // A plain user can only ever read their own rows, whatever userId they send.
-    const userId = canViewAll(actor.role) ? args.userId : actor._id;
+    const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     const rows = await (userId
       ? ctx.db.query("trackingRows").withIndex("by_user_date", q => q.eq("userId", userId).eq("date", args.date))
       : ctx.db.query("trackingRows").withIndex("by_date", q => q.eq("date", args.date))).take(10001);
@@ -89,12 +90,12 @@ export const report = internalQuery({
 
 /** One person's pages on one website for a day, merged across their browsers, longest first. */
 export const pages = internalQuery({
-  args: { actorId: v.string(), date: v.string(), userId: v.string(), domain: v.string(), offset: v.number(), limit: v.number() },
+  args: { actorId: v.string(), date: v.string(), userId: v.string(), domain: v.string(), offset: v.number(), limit: v.number(), serviceRole: serviceRoleArg },
   handler: async (ctx, args): Promise<PageList> => {
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.date)) throw new Error("Choose a date within the last 30 days.");
     // A plain user can only ever read their own pages, whatever userId they send.
-    const userId = canViewAll(actor.role) ? args.userId : actor._id;
+    const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     const rows = await ctx.db.query("trackingPages").withIndex("by_user_date_domain", q => q.eq("userId", userId as typeof actor._id).eq("date", args.date).eq("domain", args.domain)).take(5001);
     if (rows.length > 5000) throw new Error("Too many pages to list for this website.");
     const all = mergePages(rows).sort((a, b) => b.foregroundMs - a.foregroundMs || a.path.localeCompare(b.path));
@@ -120,12 +121,12 @@ function mergePages(rows: PageRow[]) {
 
 /** One person's TA System pages for a day, across their browsers. The page groups them by opening. */
 export const jobs = internalQuery({
-  args: { actorId: v.string(), date: v.string(), userId: v.optional(v.string()) },
+  args: { actorId: v.string(), date: v.string(), userId: v.optional(v.string()), serviceRole: serviceRoleArg },
   handler: async (ctx, args): Promise<JobPage[]> => {
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.date)) throw new Error("Choose a date within the last 30 days.");
     // A plain user can only ever read their own pages, whatever userId they send.
-    const userId = canViewAll(actor.role) ? args.userId : actor._id;
+    const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their TA System jobs.");
     const rows: PageRow[] = [];
     for (const domain of TA_DOMAINS) rows.push(...await ctx.db.query("trackingPages").withIndex("by_user_date_domain", q => q.eq("userId", userId as typeof actor._id).eq("date", args.date).eq("domain", domain)).take(5001));
@@ -136,12 +137,12 @@ export const jobs = internalQuery({
 
 /** One page of a person's timeline and clicks for a day, newest first, across their browsers: segments starting before `before`, and the clicks in the same window. */
 export const timeline = internalQuery({
-  args: { actorId: v.string(), date: v.string(), userId: v.optional(v.string()), before: v.optional(v.number()) },
+  args: { actorId: v.string(), date: v.string(), userId: v.optional(v.string()), before: v.optional(v.number()), serviceRole: serviceRoleArg },
   handler: async (ctx, args): Promise<Timeline> => {
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.date)) throw new Error("Choose a date within the last 30 days.");
     // A plain user can only ever read their own timeline, whatever userId they send.
-    const userId = canViewAll(actor.role) ? args.userId : actor._id;
+    const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their real-time log.");
     const before = args.before ?? Number.MAX_SAFE_INTEGER, limit = 50;
     const page = await ctx.db.query("trackingTimeline").withIndex("by_user_date", q => q.eq("userId", userId as typeof actor._id).eq("date", args.date).lt("start", before)).order("desc").take(limit + 1);
@@ -173,12 +174,12 @@ export const timeline = internalQuery({
 
 /** One person's chart data for a range of up to 31 days, across their browsers. Live, not from the daily rollups. */
 export const analytics = internalQuery({
-  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()) },
+  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()), serviceRole: serviceRoleArg },
   handler: async (ctx, args): Promise<Analytics> => {
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
     // A plain user can only ever read their own analytics, whatever userId they send.
-    const userId = canViewAll(actor.role) ? args.userId : actor._id;
+    const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their analytics.");
     const range = (q: any) => q.eq("userId", userId).gte("date", args.from).lte("date", args.to);
     const rows = await ctx.db.query("trackingRows").withIndex("by_user_date", range).take(10001);
@@ -198,10 +199,10 @@ const activePeople = async (ctx: QueryCtx) => (await ctx.db.query("users").colle
 
 /** Admins and leads: every active person's days for a range, for the team dashboard. Read from the rollups, which lag a browser's last upload by up to 5 minutes. */
 export const team = internalQuery({
-  args: { actorId: v.string(), from: v.string(), to: v.string() },
+  args: { actorId: v.string(), from: v.string(), to: v.string(), serviceRole: serviceRoleArg },
   handler: async (ctx, args): Promise<Team> => {
     const actor = await requireActor(ctx, args.actorId);
-    if (!canViewAll(actor.role)) throw new Error("Only admins and leads can see the team dashboard.");
+    if (!canViewAll(args.serviceRole ?? actor.role)) throw new Error("Only admins and leads can see the team dashboard.");
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
     const stored = new Map((await rollupsIn(ctx, args.from, args.to)).map(({ categories, topDomains, userId, ...day }) => [`${userId}|${day.date}`, day]));
     const dates = dateRange(args.from, args.to);
@@ -212,10 +213,10 @@ export const team = internalQuery({
 
 /** Admins and leads: team-wide totals for a range, from the rollups. */
 export const group = internalQuery({
-  args: { actorId: v.string(), from: v.string(), to: v.string() },
+  args: { actorId: v.string(), from: v.string(), to: v.string(), serviceRole: serviceRoleArg },
   handler: async (ctx, args): Promise<Group> => {
     const actor = await requireActor(ctx, args.actorId);
-    if (!canViewAll(actor.role)) throw new Error("Only admins and leads can see the team dashboard.");
+    if (!canViewAll(args.serviceRole ?? actor.role)) throw new Error("Only admins and leads can see the team dashboard.");
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
     const names = new Map((await activePeople(ctx)).map(u => [String(u._id), u.name]));
     return groupOf(await rollupsIn(ctx, args.from, args.to), names, dateRange(args.from, args.to));
@@ -224,12 +225,12 @@ export const group = internalQuery({
 
 /** One person's LinkedIn pages for a range, merged across browsers, newest day first then longest first. Only `linkedin.com` itself: the extension drops `www.`, and other subdomains are not read. */
 export const linkedin = internalQuery({
-  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()) },
+  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()), serviceRole: serviceRoleArg },
   handler: async (ctx, args): Promise<LinkedinVisits> => {
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
     // A plain user can only ever read their own pages, whatever userId they send.
-    const userId = canViewAll(actor.role) ? args.userId : actor._id;
+    const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their LinkedIn pages.");
     const pages: LinkedinVisits["pages"] = [];
     let read = 0;
@@ -301,11 +302,11 @@ export const disconnect = internalMutation({
 
 /** Task-level breakdown for one TA or the whole team over a date range. */
 export const tasks = internalQuery({
-  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()) },
+  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()), serviceRole: serviceRoleArg },
   handler: async (ctx, args) => {
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
-    const targetUserId = canViewAll(actor.role) ? args.userId : String(actor._id);
+    const targetUserId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : String(actor._id);
     const rows = targetUserId
       ? await ctx.db.query("trackingTasks").withIndex("by_user_date", q => q.eq("userId", targetUserId as typeof actor._id).gte("date", args.from).lte("date", args.to)).take(10001)
       : await ctx.db.query("trackingTasks").withIndex("by_date", q => q.gte("date", args.from).lte("date", args.to)).take(20001);
@@ -334,11 +335,11 @@ export const tasks = internalQuery({
 
 /** Idle & break analysis for one TA over a date range. */
 export const idleSessions = internalQuery({
-  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()) },
+  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()), serviceRole: serviceRoleArg },
   handler: async (ctx, args): Promise<IdleSummary> => {
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
-    const userId = canViewAll(actor.role) ? args.userId : String(actor._id);
+    const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : String(actor._id);
     if (!userId) throw new Error("Choose a person to see their idle & break analysis.");
     const segments = await ctx.db.query("trackingTimeline").withIndex("by_user_date", q => q.eq("userId", userId as typeof actor._id).gte("date", args.from).lte("date", args.to)).take(20001);
     if (segments.length > 20000) throw new Error("Too much activity for this range. Choose a shorter range.");
@@ -348,11 +349,11 @@ export const idleSessions = internalQuery({
 
 /** All visited links/pages across domains for a date range, optionally filtered by user, domain, or search text. */
 export const links = internalQuery({
-  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()), domain: v.optional(v.string()), search: v.optional(v.string()) },
+  args: { actorId: v.string(), from: v.string(), to: v.string(), userId: v.optional(v.string()), domain: v.optional(v.string()), search: v.optional(v.string()), serviceRole: serviceRoleArg },
   handler: async (ctx, args) => {
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
-    const userId = canViewAll(actor.role) ? args.userId : String(actor._id);
+    const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : String(actor._id);
     if (!userId) throw new Error("Choose a person to see their visited links.");
     const dates = dateRange(args.from, args.to).reverse();
     const qDomain = args.domain?.trim().toLowerCase() || "";
@@ -375,10 +376,10 @@ export const links = internalQuery({
 
 /** Admins and leads: classify an idle timeline segment as Lunch or Approved Break. */
 export const classifyBreak = internalMutation({
-  args: { actorId: v.string(), segmentId: v.id("trackingTimeline"), classifiedAs: v.optional(v.union(v.literal("lunch"), v.literal("approved_break"))) },
+  args: { actorId: v.string(), segmentId: v.id("trackingTimeline"), classifiedAs: v.optional(v.union(v.literal("lunch"), v.literal("approved_break"))), serviceRole: serviceRoleArg },
   handler: async (ctx, args) => {
     const actor = await requireActor(ctx, args.actorId);
-    if (!canViewAll(actor.role)) throw new Error("Only admins and leads can classify breaks.");
+    if (!canViewAll(args.serviceRole ?? actor.role)) throw new Error("Only admins and leads can classify breaks.");
     const seg = await ctx.db.get(args.segmentId);
     if (!seg || seg.kind === "page" || seg.kind === "outside") throw new Error("Idle segment not found.");
     await ctx.db.patch(args.segmentId, { classifiedAs: args.classifiedAs });

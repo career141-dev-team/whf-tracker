@@ -1,7 +1,28 @@
 import { currentUser } from "@/lib/session";
-import { convexMutation } from "@/lib/convexServer";
+import { convexMutation, convexQuery } from "@/lib/convexServer";
+import { resolveTrackActor } from "@/lib/trackAuth";
+import { canViewAll } from "@/lib/tracking";
 
 export const dynamic = "force-dynamic";
+
+export async function GET(req: Request) {
+  const actor = await resolveTrackActor(req);
+  if (actor.kind === "error") return Response.json({ error: actor.message }, { status: actor.status });
+  if (actor.kind === "empty" || !canViewAll(actor.role)) {
+    return Response.json({ error: "Only admins and leads can list users." }, { status: 403 });
+  }
+  try {
+    const users = actor.serviceRole
+      ? await convexQuery<{ _id: string; name: string; email: string; isActive: boolean }[]>("users:listForService")
+      : await convexQuery<{ _id: string; name: string; email: string; isActive: boolean }[]>("users:list", { actorId: actor.actorId });
+    return Response.json(
+      users.map(u => ({ id: u._id, name: u.name, email: u.email, active: u.isActive })),
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (error) {
+    return Response.json({ error: error instanceof Error ? error.message : "Could not load users." }, { status: 503 });
+  }
+}
 export async function DELETE(req: Request) {
   const user = await currentUser();
   if (!user) return Response.json({ error: "Sign in to continue." }, { status: 401 });

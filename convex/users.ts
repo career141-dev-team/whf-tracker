@@ -16,6 +16,21 @@ export const lookupByEmail = internalQuery({
   handler: (ctx, { email }) => ctx.db.query("users").withIndex("by_email", q => q.eq("email", email.trim().toLowerCase())).unique(),
 });
 
+/** First active admin, used as a fallback actor for authenticated server-to-server reads. */
+export const firstAdmin = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const all = await ctx.db.query("users").collect();
+    return all.find(u => u.isActive && u.role === "admin") ?? null;
+  },
+});
+
+/** Server-only user list for authorized service-to-service callers. */
+export const listForService = internalQuery({
+  args: {},
+  handler: async (ctx) => (await ctx.db.query("users").collect()).sort((a, b) => a.name.localeCompare(b.name)),
+});
+
 /** Creates the first admin, and only while there are no users at all. */
 export const bootstrap = internalMutation({
   args: { email: v.string() },
