@@ -13,9 +13,7 @@ export function Shell({ user, children, narrow }: { user: SessionUser; children:
   const pathname = usePathname();
   const nav = [
     { href: "/", label: "Overview" },
-    { href: "/links", label: "Links" },
-    { href: "/analytics", label: "Analytics" },
-    { href: "/reports", label: "Reports" },
+    { href: "/tracking", label: "Tracking" },
     ...(user.role === "admin" ? [{ href: "/users", label: "People & Roles" }] : []),
     { href: "/connect", label: "Connect" },
   ];

@@ -86,9 +86,9 @@ export const remove = internalMutation({
   },
 });
 
-/** Admin only: add a user, or change a user's name, role or active flag. */
+/** Admin only: add a user, or change a user's name, role, active flag, or admin track visibility. */
 export const save = internalMutation({
-  args: { actorId: v.string(), email: v.string(), name: v.string(), role, isActive: v.boolean() },
+  args: { actorId: v.string(), email: v.string(), name: v.string(), role, isActive: v.boolean(), trackAdminDetails: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const actor = await requireActor(ctx, args.actorId);
     if (actor.role !== "admin") throw new Error("Only admins can manage users.");
@@ -98,7 +98,8 @@ export const save = internalMutation({
     if (!name || name.length > 100) throw new Error("Enter a name.");
     const existing = await ctx.db.query("users").withIndex("by_email", q => q.eq("email", email)).unique();
     if (existing?._id === actor._id && (args.role !== "admin" || !args.isActive)) throw new Error("You cannot remove your own admin access.");
-    if (existing) await ctx.db.patch(existing._id, { name, role: args.role, isActive: args.isActive });
-    else await ctx.db.insert("users", { email, name, role: args.role, isActive: args.isActive });
+    const trackAdminDetails = args.role === "admin" ? (args.trackAdminDetails ?? existing?.trackAdminDetails ?? false) : undefined;
+    if (existing) await ctx.db.patch(existing._id, { name, role: args.role, isActive: args.isActive, trackAdminDetails });
+    else await ctx.db.insert("users", { email, name, role: args.role, isActive: args.isActive, ...(trackAdminDetails !== undefined ? { trackAdminDetails } : {}) });
   },
 });

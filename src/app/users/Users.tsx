@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-type U = { email: string; name: string; role: string; isActive: boolean };
+type U = { email: string; name: string; role: string; isActive: boolean; trackAdminDetails?: boolean };
 const ROLES = [
   { id: "user", label: "User", hint: "Sees only their own activity" },
   { id: "lead", label: "Lead", hint: "Sees all TAs' reports & analytics" },
@@ -108,10 +108,27 @@ export function Users({ users, self }: { users: U[]; self: string }) {
 function Row({ user, onSave, onRemove }: { user: U; onSave: (u: U) => void; onRemove?: (u: U) => void }) {
   const [role, setRole] = useState(user.role);
   const [isActive, setActive] = useState(user.isActive);
+  const trackOn = Boolean(user.trackAdminDetails);
   const dirty = role !== user.role || isActive !== user.isActive;
   return (
     <tr>
-      <td><strong>{user.name}</strong></td>
+      <td>
+        <div className="user-name-cell">
+          {user.role === "admin" && (
+            <button
+              type="button"
+              className="track-toggle"
+              aria-pressed={trackOn}
+              title={trackOn ? "Tracking details visible — click to hide" : "Tracking details hidden — click to show"}
+              onClick={() => onSave({ ...user, role, isActive, trackAdminDetails: !trackOn })}
+            >
+              <span className="track-toggle-dot" aria-hidden="true" />
+              {trackOn ? "Tracking" : "Track"}
+            </button>
+          )}
+          <strong>{user.name}</strong>
+        </div>
+      </td>
       <td className="soft">{user.email}</td>
       <td>
         <select aria-label={`Role for ${user.name}`} value={role} onChange={e => setRole(e.target.value)}>

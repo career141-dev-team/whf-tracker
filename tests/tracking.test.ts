@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as tracking from "../convex/tracking";
 import * as users from "../convex/users";
-import { canViewAll, categoryOf, linkedinKind, pageUrl, dayRollup, summarize, summarizeIdleSessions, mergeSegments, taJob, validClient, dateRange, validateTrackingRows, validatePageRows, validateTaskRows, checkPageRow, validateTimeline, validateClicks, trackingDay, validTrackingDate } from "../src/lib/tracking";
+import { canViewAll, categoryOf, linkedinKind, linkedinSessions, pageUrl, dayRollup, summarize, summarizeIdleSessions, mergeSegments, taJob, validClient, dateRange, validateTrackingRows, validatePageRows, validateTaskRows, checkPageRow, validateTimeline, validateClicks, trackingDay, validTrackingDate } from "../src/lib/tracking";
 import { pageOf, titleAllowed } from "../career141-browser-tracker/core.js";
 
 // Run the real Convex handlers against an in-memory database.
@@ -410,10 +410,45 @@ assert.equal(validTrackingDate(trackingDay(now - 31 * 86400000), now), false);
 // Task row validation and idle/break session summary.
 const validTasks = validateTaskRows([
   { date: day, task: "cv_upload", domain: "aura.career141.com", foregroundMs: 12000, activeMs: 10000, idleMs: 2000, clicks: 4, sessions: 1, lastSeen: now },
+  { date: day, task: "linkedin_search", domain: "linkedin.com", foregroundMs: 15000, activeMs: 15000, idleMs: 0, clicks: 2, sessions: 1, lastSeen: now },
+  { date: day, task: "market_benchmarking", domain: "chatgpt.com", foregroundMs: 18000, activeMs: 18000, idleMs: 0, clicks: 1, sessions: 1, lastSeen: now },
   { date: day, task: "unknown_task", domain: "aura.career141.com", foregroundMs: 12000, activeMs: 12000, idleMs: 0, clicks: 0, sessions: 1, lastSeen: now },
 ], now);
-assert.equal(validTasks.length, 1);
+assert.equal(validTasks.length, 3);
 assert.equal(validTasks[0].task, "cv_upload");
+
+const liSessions = linkedinSessions([
+  { date: day, kind: "page", domain: "linkedin.com", path: "/search/results/people/", task: "linkedin_search", start: now - 900000, end: now - 840000, activeMs: 60000, idleMs: 0 },
+  { date: day, kind: "page", domain: "linkedin.com", path: "/in/jane-doe/", task: "candidate_research", start: now - 800000, end: now - 740000, activeMs: 60000, idleMs: 0 },
+  { date: day, kind: "page", domain: "linkedin.com", path: "/search/results/people/", task: "linkedin_search", start: now - 120000, end: now - 60000, activeMs: 50000, idleMs: 10000 },
+]);
+assert.equal(liSessions.length, 2, "LinkedIn segments separated by >5m form two individual search sessions");
+assert.equal(liSessions[0].durationMs, 60000);
+assert.equal(liSessions[1].pages, 2);
+
+// Admins are excluded from team-wide report & group tracking lists.
+await track("pair", { actorId: admin, tokenHash: "admin-token" });
+await upload("admin-token", [row]);
+const teamReport = await track("report", { actorId: admin, date: row.date });
+assert.equal(teamReport.rows.some((r: Row) => r.userId === admin), false, "admins are excluded from team report");
+const teamGroup = await track("group", { actorId: admin, from: row.date, to: row.date });
+assert.equal(teamGroup.people.some((p: Row) => p.userId === admin), false, "admins are excluded from overview group list");
+const teamMatrix = await track("team", { actorId: admin, from: row.date, to: row.date });
+assert.equal(teamMatrix.people.some((p: Row) => p.userId === admin), false, "admins are excluded from team matrix");
+const hiddenAnalytics = await track("analytics", { actorId: admin, from: row.date, to: row.date, userId: admin });
+assert.equal(hiddenAnalytics.days.length, 0, "hidden admin analytics are empty");
+
+// Turning on trackAdminDetails reveals that admin in report, group, team, and analytics.
+const adminDoc = table("users").find(u => u._id === admin)!;
+await account("save", { actorId: admin, email: adminDoc.email, name: adminDoc.name, role: "admin", isActive: true, trackAdminDetails: true });
+assert.equal((await track("report", { actorId: admin, date: row.date })).rows.some((r: Row) => r.userId === admin), true, "toggled-on admin appears in team report");
+assert.equal((await track("group", { actorId: admin, from: row.date, to: row.date })).people.some((p: Row) => p.userId === admin), true, "toggled-on admin appears in overview group");
+assert.equal((await track("team", { actorId: admin, from: row.date, to: row.date })).people.some((p: Row) => p.userId === admin), true, "toggled-on admin appears in team matrix");
+assert.equal((await track("analytics", { actorId: admin, from: row.date, to: row.date, userId: admin })).days.length > 0, true, "toggled-on admin analytics are visible");
+
+// Turning trackAdminDetails back off hides the admin again.
+await account("save", { actorId: admin, email: adminDoc.email, name: adminDoc.name, role: "admin", isActive: true, trackAdminDetails: false });
+assert.equal((await track("group", { actorId: admin, from: row.date, to: row.date })).people.some((p: Row) => p.userId === admin), false, "toggled-off admin is hidden again");
 
 const idleSum = summarizeIdleSessions([
   { date: day, start: now - 3600000, end: now - 2400000, kind: "page", domain: "aura.career141.com", path: "/candidates", title: "", activeMs: 1100000, idleMs: 100000, movementSeconds: 0, clicks: 0 },

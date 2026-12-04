@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { duration, type LinkedinKind, type LinkedinVisits } from "@/lib/tracking";
+import { duration, TASK_CATALOG, type LinkedinKind, type LinkedinVisits } from "@/lib/tracking";
 import { Spans, rangeFrom } from "./Analytics";
 
 const KINDS: [LinkedinKind, string][] = [["profile", "Profiles"], ["recruiter", "Recruiter"], ["job", "Jobs"], ["other", "Other"]];
@@ -51,6 +51,43 @@ export function Linkedin({ date, userId, refreshed, span, onSpan }: { date: stri
       {KINDS.map(([k, name]) => <button key={k} aria-pressed={kind === k} onClick={() => setKind(c => c === k ? "" : k)}>{name} ({count(k)})</button>)}
     </div>
     <p className="soft">{shownProfiles.length ? `Profiles viewed: ${shownProfiles.map(([d, s]) => `${d.slice(5)} ${s.size}${capped.has(d) ? "+" : ""}`).join(" · ")}` : "No profiles viewed in this range."}</p>
+    {data.sessions && data.sessions.length > 0 && (
+      <section className="chart" style={{ marginBottom: 16 }}>
+        <h2>Individual Search Sessions <span className="soft">({data.sessions.length})</span></h2>
+        <div className="table-wrap flat" style={{ marginTop: 8 }}>
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Start</th>
+                <th>End</th>
+                <th>Duration</th>
+                <th>Active</th>
+                <th>Pages</th>
+                <th>Tasks</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.sessions.slice(0, 50).map((s, idx) => {
+                const fmt = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { timeZone: "Asia/Colombo", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+                const catalog = TASK_CATALOG as Record<string, { label: string }>;
+                return (
+                  <tr key={`${s.start}-${idx}`}>
+                    <td className="soft">{s.date}</td>
+                    <td>{fmt(s.start)}</td>
+                    <td>{fmt(s.end)}</td>
+                    <td><strong>{duration(s.durationMs)}</strong></td>
+                    <td>{duration(s.activeMs)}</td>
+                    <td>{s.pages}</td>
+                    <td className="soft">{s.tasks.map(t => catalog[t]?.label ?? t).join(", ") || "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    )}
     {data.truncated && <p className="alert" role="note">This range has more than 1000 pages, so the oldest days are cut off. Choose a shorter range to see them.</p>}
     {byDate.size ? [...byDate].map(([d, list]) => <section key={d} className="chart linkedin-day">
       <h2>{d} <span className="soft">· {list.length} page{list.length === 1 ? "" : "s"} · {duration(list.reduce((s, p) => s + p.foregroundMs, 0))}</span></h2>

@@ -3,7 +3,7 @@ import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireActor } from "./users";
-import { canViewAll, validClient, TA_DOMAINS, validateTrackingRows, validatePageRows, validateTaskRows, validateTimeline, validateClicks, validTrackingDate, TRACKING_RETENTION_MS, summarize, summarizeIdleSessions, dayRollup, groupOf, linkedinKind, pageUrl, trackingDay, dateRange, type PageList, type Timeline, type Analytics, type JobPage, type Team, type Group, type LinkedinVisits, type IdleSummary } from "../src/lib/tracking";
+import { canViewAll, validClient, TA_DOMAINS, validateTrackingRows, validatePageRows, validateTaskRows, validateTimeline, validateClicks, validTrackingDate, TRACKING_RETENTION_MS, summarize, summarizeIdleSessions, dayRollup, groupOf, linkedinKind, linkedinSessions, pageUrl, trackingDay, dateRange, type PageList, type Timeline, type Analytics, type JobPage, type Team, type Group, type LinkedinVisits, type IdleSummary } from "../src/lib/tracking";
 
 // Convex returns object keys sorted, so compare with sorted keys.
 const canon = (value: unknown) => JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : 1)) : v);
@@ -25,7 +25,7 @@ export const pair = internalMutation({
 });
 
 export const upload = internalMutation({
-  args: { tokenHash: v.string(), rows: v.any(), pages: v.optional(v.any()), tasks: v.optional(v.any()), timeline: v.optional(v.any()), clicks: v.optional(v.any()), enabled: v.boolean(), pageDetail: v.optional(v.boolean()), client: v.optional(v.string()), hostAccess: v.optional(v.boolean()) },
+  args: { tokenHash: v.string(), rows: v.any(), pages: v.optional(v.any()), tasks: v.optional(v.any()), timeline: v.optional(v.any()), clicks: v.optional(v.any()), enabled: v.boolean(), pageDetail: v.optional(v.boolean()), client: v.optional(v.string()), hostAccess: v.optional(v.boolean()), stoppedAt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const device = await ctx.db.query("trackingDevices").withIndex("by_token", q => q.eq("tokenHash", args.tokenHash)).unique();
     if (!device || device.expiresAt <= Date.now()) return { ok: false as const };
@@ -60,11 +60,21 @@ export const upload = internalMutation({
       const same = await ctx.db.query("trackingClicks").withIndex("by_device_at", q => q.eq("deviceId", device._id).eq("at", click.at)).collect();
       if (!same.some(c => c.label === click.label && c.path === click.path)) await ctx.db.insert("trackingClicks", { ...click, deviceId: device._id, userId: device.userId });
     }
-    await ctx.db.patch(device._id, { ...(dirty.size ? { dirty: [...dirty].sort().slice(-31) } : {}), lastSyncAt: Date.now(), enabled: args.enabled, pageDetail: args.pageDetail ?? false, hostAccess: args.hostAccess ?? true, ...(validClient(args.client) ? { client: args.client } : {}) });
+    const stoppedAt = args.enabled ? 0 : (args.stoppedAt ?? device.stoppedAt ?? 0);
+    await ctx.db.patch(device._id, { ...(dirty.size ? { dirty: [...dirty].sort().slice(-31) } : {}), lastSyncAt: Date.now(), enabled: args.enabled, stoppedAt, pageDetail: args.pageDetail ?? false, hostAccess: args.hostAccess ?? true, ...(validClient(args.client) ? { client: args.client } : {}) });
     // `now` lets the extension warn about a wrong computer clock: activity more than a minute ahead is refused.
     return { ok: true as const, name: user.name, email: user.email, now: Date.now() };
   },
 });
+
+const isTrackVisible = (u: { role: string; trackAdminDetails?: boolean }) => u.role !== "admin" || u.trackAdminDetails === true;
+
+/** Returns true when `userId` belongs to an admin account whose track-details toggle is off. */
+async function isHiddenAdmin(ctx: QueryCtx, userId: string | undefined) {
+  if (!userId) return false;
+  const user = await ctx.db.get(userId as Id<"users">);
+  return Boolean(user && !isTrackVisible(user));
+}
 
 export const report = internalQuery({
   args: { actorId: v.string(), date: v.string(), userId: v.optional(v.id("users")), serviceRole: serviceRoleArg },
@@ -73,6 +83,7 @@ export const report = internalQuery({
     if (!validTrackingDate(args.date)) throw new Error("Choose a date within the last 30 days.");
     // A plain user can only ever read their own rows, whatever userId they send.
     const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
+    if (userId && await isHiddenAdmin(ctx, String(userId))) return { rows: [], devices: [] };
     const rows = await (userId
       ? ctx.db.query("trackingRows").withIndex("by_user_date", q => q.eq("userId", userId).eq("date", args.date))
       : ctx.db.query("trackingRows").withIndex("by_date", q => q.eq("date", args.date))).take(10001);
@@ -80,10 +91,14 @@ export const report = internalQuery({
     const devices = userId
       ? await ctx.db.query("trackingDevices").withIndex("by_user", q => q.eq("userId", userId)).collect()
       : await ctx.db.query("trackingDevices").collect();
-    const users = new Map((await ctx.db.query("users").collect()).map(user => [String(user._id), user.name]));
+    const allUsers = await ctx.db.query("users").collect();
+    const users = new Map(allUsers.map(user => [String(user._id), user.name]));
+    const hiddenAdmins = new Set(allUsers.filter(u => !isTrackVisible(u)).map(u => String(u._id)));
+    const visibleRows = rows.filter(row => row.lastSeen >= Date.now() - TRACKING_RETENTION_MS && (userId || !hiddenAdmins.has(String(row.userId))));
+    const visibleDevices = userId ? devices : devices.filter(d => !hiddenAdmins.has(String(d.userId)));
     return {
-      rows: rows.filter(row => row.lastSeen >= Date.now() - TRACKING_RETENTION_MS).map(({ _id, _creationTime, deviceId, ...row }) => ({ ...row, name: users.get(String(row.userId)) ?? "Unknown user" })),
-      devices: devices.map(d => ({ userId: d.userId, lastSyncAt: d.lastSyncAt, enabled: d.enabled && d.expiresAt > Date.now(), pageDetail: d.pageDetail === true, client: d.client ?? "", hostAccess: d.hostAccess !== false })),
+      rows: visibleRows.map(({ _id, _creationTime, deviceId, ...row }) => ({ ...row, name: users.get(String(row.userId)) ?? "Unknown user" })),
+      devices: visibleDevices.map(d => ({ userId: d.userId, lastSyncAt: d.lastSyncAt, enabled: d.enabled && d.expiresAt > Date.now(), pageDetail: d.pageDetail === true, client: d.client ?? "", hostAccess: d.hostAccess !== false })),
     };
   },
 });
@@ -96,6 +111,7 @@ export const pages = internalQuery({
     if (!validTrackingDate(args.date)) throw new Error("Choose a date within the last 30 days.");
     // A plain user can only ever read their own pages, whatever userId they send.
     const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
+    if (await isHiddenAdmin(ctx, String(userId))) return { total: 0, pages: [] };
     const rows = await ctx.db.query("trackingPages").withIndex("by_user_date_domain", q => q.eq("userId", userId as typeof actor._id).eq("date", args.date).eq("domain", args.domain)).take(5001);
     if (rows.length > 5000) throw new Error("Too many pages to list for this website.");
     const all = mergePages(rows).sort((a, b) => b.foregroundMs - a.foregroundMs || a.path.localeCompare(b.path));
@@ -128,6 +144,7 @@ export const jobs = internalQuery({
     // A plain user can only ever read their own pages, whatever userId they send.
     const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their TA System jobs.");
+    if (await isHiddenAdmin(ctx, String(userId))) return [];
     const rows: PageRow[] = [];
     for (const domain of TA_DOMAINS) rows.push(...await ctx.db.query("trackingPages").withIndex("by_user_date_domain", q => q.eq("userId", userId as typeof actor._id).eq("date", args.date).eq("domain", domain)).take(5001));
     if (rows.length > 5000) throw new Error("Too many TA System pages to list for this day.");
@@ -144,6 +161,7 @@ export const timeline = internalQuery({
     // A plain user can only ever read their own timeline, whatever userId they send.
     const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their real-time log.");
+    if (await isHiddenAdmin(ctx, String(userId))) return { segments: [], clicks: [], next: null };
     const before = args.before ?? Number.MAX_SAFE_INTEGER, limit = 50;
     const page = await ctx.db.query("trackingTimeline").withIndex("by_user_date", q => q.eq("userId", userId as typeof actor._id).eq("date", args.date).lt("start", before)).order("desc").take(limit + 1);
     let segments = page;
@@ -181,6 +199,7 @@ export const analytics = internalQuery({
     // A plain user can only ever read their own analytics, whatever userId they send.
     const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their analytics.");
+    if (await isHiddenAdmin(ctx, String(userId))) return { days: [], domains: [] };
     const range = (q: any) => q.eq("userId", userId).gte("date", args.from).lte("date", args.to);
     const rows = await ctx.db.query("trackingRows").withIndex("by_user_date", range).take(10001);
     const segments = await ctx.db.query("trackingTimeline").withIndex("by_user_date", range).take(20001);
@@ -195,7 +214,7 @@ async function rollupsIn(ctx: QueryCtx, from: string, to: string) {
   if (rollups.length > 5000) throw new Error("Too much activity for this range. Choose a shorter range.");
   return rollups.map(({ _id, _creationTime, updatedAt, userId, ...day }) => ({ ...day, userId: String(userId) }));
 }
-const activePeople = async (ctx: QueryCtx) => (await ctx.db.query("users").collect()).filter(u => u.isActive).sort((a, b) => a.name.localeCompare(b.name));
+const activePeople = async (ctx: QueryCtx) => (await ctx.db.query("users").collect()).filter(u => u.isActive && isTrackVisible(u)).sort((a, b) => a.name.localeCompare(b.name));
 
 /** Admins and leads: every active person's days for a range, for the team dashboard. Read from the rollups, which lag a browser's last upload by up to 5 minutes. */
 export const team = internalQuery({
@@ -218,8 +237,59 @@ export const group = internalQuery({
     const actor = await requireActor(ctx, args.actorId);
     if (!canViewAll(args.serviceRole ?? actor.role)) throw new Error("Only admins and leads can see the team dashboard.");
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
-    const names = new Map((await activePeople(ctx)).map(u => [String(u._id), u.name]));
-    return groupOf(await rollupsIn(ctx, args.from, args.to), names, dateRange(args.from, args.to));
+    const activeUsers = await activePeople(ctx);
+    const names = new Map(activeUsers.map(u => [String(u._id), u.name]));
+    let rollups = await rollupsIn(ctx, args.from, args.to);
+    const today = trackingDay();
+    if (args.from <= today && args.to >= today) {
+      // Replace today's cron rollup with live rows + timeline so Overview is always accurate.
+      const todayRows = await ctx.db.query("trackingRows").withIndex("by_date", q => q.eq("date", today)).take(10000);
+      const todaySegs = await ctx.db.query("trackingTimeline").withIndex("by_user_date", q => q.gte("userId", activeUsers[0]?._id ?? ("" as Id<"users">))).take(0);
+      void todaySegs;
+      const rowsByUser = new Map<string, typeof todayRows>();
+      for (const r of todayRows) {
+        if (r.lastSeen < Date.now() - TRACKING_RETENTION_MS) continue;
+        const uid = String(r.userId);
+        const list = rowsByUser.get(uid) ?? [];
+        list.push(r);
+        rowsByUser.set(uid, list);
+      }
+      const liveToday: typeof rollups = [];
+      for (const u of activeUsers) {
+        const uid = String(u._id);
+        const uRows = rowsByUser.get(uid) ?? [];
+        const uSegs = await ctx.db.query("trackingTimeline").withIndex("by_user_date", q => q.eq("userId", u._id).eq("date", today)).take(5000);
+        if (uRows.length || uSegs.length) liveToday.push({ ...dayRollup(uRows, uSegs, today), userId: uid });
+      }
+      rollups = [...rollups.filter(r => r.date !== today), ...liveToday];
+    }
+    const result = groupOf(rollups, names, dateRange(args.from, args.to));
+    const devices = await ctx.db.query("trackingDevices").collect();
+    const deviceByUser = new Map<string, { enabled: boolean; stoppedAt: number; lastSyncAt: number }>();
+    for (const d of devices) {
+      if (d.expiresAt <= Date.now()) continue;
+      const uid = String(d.userId);
+      const prev = deviceByUser.get(uid);
+      const enabled = d.enabled;
+      const stoppedAt = d.stoppedAt ?? 0;
+      const lastSyncAt = d.lastSyncAt;
+      if (!prev || lastSyncAt > prev.lastSyncAt || (enabled && !prev.enabled)) {
+        deviceByUser.set(uid, {
+          enabled: Boolean(prev?.enabled || enabled),
+          stoppedAt: enabled ? 0 : Math.max(prev?.stoppedAt ?? 0, stoppedAt),
+          lastSyncAt: Math.max(prev?.lastSyncAt ?? 0, lastSyncAt),
+        });
+      }
+    }
+    for (const p of result.people) {
+      const dev = deviceByUser.get(p.userId);
+      if (dev) {
+        p.enabled = dev.enabled;
+        p.stoppedAt = dev.stoppedAt;
+        p.lastSyncAt = dev.lastSyncAt;
+      }
+    }
+    return result;
   },
 });
 
@@ -232,6 +302,7 @@ export const linkedin = internalQuery({
     // A plain user can only ever read their own pages, whatever userId they send.
     const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their LinkedIn pages.");
+    if (await isHiddenAdmin(ctx, String(userId))) return { pages: [], sessions: [], truncated: false };
     const pages: LinkedinVisits["pages"] = [];
     let read = 0;
     for (const date of dateRange(args.from, args.to).reverse()) {
@@ -240,8 +311,11 @@ export const linkedin = internalQuery({
       for (const { path, title, foregroundMs, clicks } of mergePages(rows).sort((a, b) => b.foregroundMs - a.foregroundMs || a.path.localeCompare(b.path)))
         pages.push({ date, kind: linkedinKind(path), path, title, url: pageUrl("www.linkedin.com", path), foregroundMs, clicks });
     }
+    const segments = await ctx.db.query("trackingTimeline")
+      .withIndex("by_user_date", q => q.eq("userId", userId as typeof actor._id).gte("date", args.from).lte("date", args.to))
+      .take(10001);
     // Longest first within each day; the cap keeps the response small.
-    return { pages: pages.slice(0, 1000), truncated: pages.length > 1000 };
+    return { pages: pages.slice(0, 1000), sessions: linkedinSessions(segments), truncated: pages.length > 1000 };
   },
 });
 
@@ -307,20 +381,24 @@ export const tasks = internalQuery({
     const actor = await requireActor(ctx, args.actorId);
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
     const targetUserId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : String(actor._id);
+    if (targetUserId && await isHiddenAdmin(ctx, targetUserId)) return { tasks: [], people: [] };
     const rows = targetUserId
       ? await ctx.db.query("trackingTasks").withIndex("by_user_date", q => q.eq("userId", targetUserId as typeof actor._id).gte("date", args.from).lte("date", args.to)).take(10001)
       : await ctx.db.query("trackingTasks").withIndex("by_date", q => q.gte("date", args.from).lte("date", args.to)).take(20001);
     if (rows.length > 20000) throw new Error("Too many task records for this range. Choose a shorter range.");
-    const users = new Map((await ctx.db.query("users").collect()).map(u => [String(u._id), u.name]));
+    const allUsers = await ctx.db.query("users").collect();
+    const users = new Map(allUsers.map(u => [String(u._id), u.name]));
+    const hiddenAdmins = new Set(allUsers.filter(u => !isTrackVisible(u)).map(u => String(u._id)));
     const byTask = new Map<string, { task: string; foregroundMs: number; activeMs: number; idleMs: number; clicks: number; sessions: number; domains: Record<string, number> }>();
     const byPerson = new Map<string, { userId: string; name: string; totalMs: number; activeMs: number; tasks: Record<string, number> }>();
     for (const r of rows) {
       if (r.lastSeen < Date.now() - TRACKING_RETENTION_MS) continue;
+      const uid = String(r.userId);
+      if (!targetUserId && hiddenAdmins.has(uid)) continue;
       const t = byTask.get(r.task) ?? { task: r.task, foregroundMs: 0, activeMs: 0, idleMs: 0, clicks: 0, sessions: 0, domains: {} };
       t.foregroundMs += r.foregroundMs; t.activeMs += r.activeMs; t.idleMs += r.idleMs; t.clicks += r.clicks; t.sessions += r.sessions;
       t.domains[r.domain] = (t.domains[r.domain] ?? 0) + r.foregroundMs;
       byTask.set(r.task, t);
-      const uid = String(r.userId);
       const p = byPerson.get(uid) ?? { userId: uid, name: users.get(uid) ?? "Unknown user", totalMs: 0, activeMs: 0, tasks: {} };
       p.totalMs += r.foregroundMs; p.activeMs += r.activeMs;
       p.tasks[r.task] = (p.tasks[r.task] ?? 0) + r.foregroundMs;
@@ -341,6 +419,7 @@ export const idleSessions = internalQuery({
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
     const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : String(actor._id);
     if (!userId) throw new Error("Choose a person to see their idle & break analysis.");
+    if (await isHiddenAdmin(ctx, userId)) return summarizeIdleSessions([]);
     const segments = await ctx.db.query("trackingTimeline").withIndex("by_user_date", q => q.eq("userId", userId as typeof actor._id).gte("date", args.from).lte("date", args.to)).take(20001);
     if (segments.length > 20000) throw new Error("Too much activity for this range. Choose a shorter range.");
     return summarizeIdleSessions(segments);
@@ -355,6 +434,7 @@ export const links = internalQuery({
     if (!validTrackingDate(args.from) || !validTrackingDate(args.to) || args.from > args.to) throw new Error("Choose dates within the last 30 days.");
     const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : String(actor._id);
     if (!userId) throw new Error("Choose a person to see their visited links.");
+    if (await isHiddenAdmin(ctx, userId)) return { links: [], truncated: false };
     const dates = dateRange(args.from, args.to).reverse();
     const qDomain = args.domain?.trim().toLowerCase() || "";
     const qSearch = args.search?.trim().toLowerCase() || "";

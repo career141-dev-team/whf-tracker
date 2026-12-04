@@ -189,7 +189,7 @@ export const CATEGORIES: Record<string, string> = Object.fromEntries(Object.entr
   "Recruiting": ["linkedin.com", "indeed.com", "glassdoor.com", "monster.com", "ziprecruiter.com", "naukri.com", "topjobs.lk", "xpress.jobs", "workable.com", "greenhouse.io", "lever.co"],
   "Email": ["mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "mail.yahoo.com"],
   "Communication": ["slack.com", "teams.microsoft.com", "teams.live.com", "meet.google.com", "zoom.us", "web.whatsapp.com", "calendar.google.com", "chat.google.com"],
-  "Docs & work": ["career141.com", "docs.google.com", "drive.google.com", "sheets.google.com", "notion.so", "office.com", "sharepoint.com", "trello.com", "asana.com", "clickup.com", "monday.com", "atlassian.net", "chatgpt.com", "claude.ai", "localhost"],
+  "Docs & work": ["career141.com", "docs.google.com", "drive.google.com", "sheets.google.com", "notion.so", "office.com", "excel.office.com", "onedrive.live.com", "sheets.live.com", "sharepoint.com", "trello.com", "asana.com", "clickup.com", "monday.com", "atlassian.net", "chatgpt.com", "chat.openai.com", "claude.ai", "gemini.google.com", "perplexity.ai", "localhost"],
   "Social": ["facebook.com", "instagram.com", "x.com", "twitter.com", "tiktok.com", "reddit.com", "pinterest.com", "snapchat.com"],
   "Entertainment": ["youtube.com", "netflix.com", "primevideo.com", "spotify.com", "twitch.tv", "disneyplus.com"],
   "Shopping": ["amazon.com", "ebay.com", "aliexpress.com", "daraz.lk", "temu.com"],
@@ -216,15 +216,16 @@ type SiteMs = { domain: string; category: string; foregroundMs: number };
 export interface DailyRollup extends DaySummary { categories: Ms[]; topDomains: SiteMs[] }
 /** `people` counts who was active that day. */
 export type GroupDay = DaySummary & { people: number };
-export interface GroupPerson { userId: string; name: string; workedMs: number; insideMs: number; outsideMs: number; awayMs: number; taMs: number; recruitingMs: number; clicks: number; daysActive: number; avgWorkedMs: number; hasTimeline: boolean }
+export interface GroupPerson { userId: string; name: string; workedMs: number; insideMs: number; outsideMs: number; awayMs: number; taMs: number; recruitingMs: number; clicks: number; daysActive: number; avgWorkedMs: number; hasTimeline: boolean; topDomains?: SiteMs[]; enabled?: boolean; stoppedAt?: number; lastSyncAt?: number }
 /** The whole team for a range: per-day totals, time per category, top 15 websites, and each person's totals (most worked first). */
 /** `people` lists everyone active, including those with no activity in the range. */
 export interface Group { days: GroupDay[]; categories: Ms[]; domains: SiteMs[]; people: GroupPerson[] }
 /** One LinkedIn page a person visited, merged across browsers. `url` is null when the address is masked. */
 export interface LinkedinPage { date: string; kind: LinkedinKind; path: string; title: string; url: string | null; foregroundMs: number; clicks: number }
 export type LinkedinKind = "profile" | "recruiter" | "job" | "other";
+export interface LinkedinSession { date: string; start: number; end: number; durationMs: number; activeMs: number; idleMs: number; tasks: string[]; pages: number }
 /** Newest day first. `truncated` is true when more than 1000 pages were found: the oldest are cut. */
-export interface LinkedinVisits { pages: LinkedinPage[]; truncated: boolean }
+export interface LinkedinVisits { pages: LinkedinPage[]; sessions?: LinkedinSession[]; truncated: boolean }
 
 /** What a LinkedIn path is: a profile (including a Recruiter profile), a Recruiter page, a job page, or anything else. */
 export function linkedinKind(path: string): LinkedinKind {
@@ -255,6 +256,7 @@ export function groupOf(rollups: (DailyRollup & { userId: string })[], names: Ma
   const days = new Map<string, GroupDay>(dates.map(date => [date, { date, workedMs: 0, insideMs: 0, outsideMs: 0, awayMs: 0, clicks: 0, scrolls: 0, movementSeconds: 0, taMs: 0, recruitingMs: 0, hasTimeline: false, people: 0 }]));
   const people = new Map<string, GroupPerson>([...names].map(([userId, name]) => [userId, { userId, name, workedMs: 0, insideMs: 0, outsideMs: 0, awayMs: 0, taMs: 0, recruitingMs: 0, clicks: 0, daysActive: 0, avgWorkedMs: 0, hasTimeline: false }])), categories = new Map<string, number>(), sites = new Map<string, SiteMs>();
   const active = new Map<string, typeof rollups>();
+  const personSites = new Map<string, Map<string, SiteMs>>();
   for (const r of rollups) {
     const day = days.get(r.date), name = names.get(r.userId);
     if (!day || name === undefined) continue;
@@ -264,12 +266,19 @@ export function groupOf(rollups: (DailyRollup & { userId: string })[], names: Ma
     for (const f of ["workedMs", "insideMs", "outsideMs", "awayMs", "taMs", "recruitingMs", "clicks"] as const) person[f] += r[f];
     if (r.workedMs > 0 || r.insideMs > 0) { day.people++; person.daysActive++; active.set(r.userId, [...(active.get(r.userId) ?? []), r]); }
     for (const c of r.categories) categories.set(c.category, (categories.get(c.category) ?? 0) + c.foregroundMs);
-    for (const s of r.topDomains) { const site = sites.get(s.domain) ?? { ...s, foregroundMs: 0 }; site.foregroundMs += s.foregroundMs; sites.set(s.domain, site); }
+    let pSites = personSites.get(r.userId);
+    if (!pSites) personSites.set(r.userId, pSites = new Map());
+    for (const s of r.topDomains) {
+      const site = sites.get(s.domain) ?? { ...s, foregroundMs: 0 }; site.foregroundMs += s.foregroundMs; sites.set(s.domain, site);
+      const ps = pSites.get(s.domain) ?? { ...s, foregroundMs: 0 }; ps.foregroundMs += s.foregroundMs; pSites.set(s.domain, ps);
+    }
   }
   // Today is a partial day, so the average leaves it out when the person has other active days.
   for (const p of people.values()) {
     const mine = active.get(p.userId) ?? [], done = mine.filter(r => r.date !== trackingDay()), use = done.length ? done : mine;
     p.avgWorkedMs = use.length ? Math.round(use.reduce((sum, r) => sum + r.workedMs, 0) / use.length) : 0;
+    const pSites = personSites.get(p.userId);
+    if (pSites) p.topDomains = [...pSites.values()].sort((a, b) => b.foregroundMs - a.foregroundMs).slice(0, 8);
   }
   return {
     days: [...days.values()],
@@ -404,4 +413,40 @@ export function summarizeIdleSessions(segments: (TimelineSegment & { _id?: strin
     extended10mCount, extended10mMs, extended15mCount, extended15mMs, extended20mCount, extended20mMs,
     sessions,
   };
+}
+
+/** Group consecutive LinkedIn timeline segments (within a 5-minute gap) into Individual Search Sessions. */
+export function linkedinSessions(segments: Pick<TimelineSegment, "date" | "kind" | "domain" | "path" | "task" | "start" | "end" | "activeMs" | "idleMs">[]): LinkedinSession[] {
+  const GAP_MS = 5 * 60000;
+  const li = segments
+    .filter(s => s.kind === "page" && (s.domain === "linkedin.com" || s.domain.endsWith(".linkedin.com")) && s.end > s.start)
+    .sort((a, b) => a.start - b.start);
+  const sessions: (LinkedinSession & { _tasks: Set<string>; _paths: Set<string> })[] = [];
+  for (const s of li) {
+    const last = sessions.at(-1);
+    if (last && last.date === s.date && s.start - last.end <= GAP_MS) {
+      last.end = Math.max(last.end, s.end);
+      last.durationMs = last.end - last.start;
+      last.activeMs += s.activeMs;
+      last.idleMs += s.idleMs;
+      if (s.task) last._tasks.add(s.task);
+      if (s.path) last._paths.add(s.path);
+    } else {
+      sessions.push({
+        date: s.date,
+        start: s.start,
+        end: s.end,
+        durationMs: s.end - s.start,
+        activeMs: s.activeMs,
+        idleMs: s.idleMs,
+        tasks: [],
+        pages: 0,
+        _tasks: new Set(s.task ? [s.task] : []),
+        _paths: new Set(s.path ? [s.path] : []),
+      });
+    }
+  }
+  return sessions
+    .map(({ _tasks, _paths, ...rest }) => ({ ...rest, tasks: [..._tasks], pages: _paths.size }))
+    .sort((a, b) => b.start - a.start);
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { duration, trackingDay, TASK_CATALOG, type Analytics, type Group } from "@/lib/tracking";
+import { TaTagBar } from "./TaTagBar";
 
 type Period = "today" | "week" | "month" | "custom";
 type TaskSummary = {
@@ -47,13 +48,13 @@ function DualRing({ outerPct, innerPct, text }: { outerPct: number; innerPct: nu
   );
 }
 
-export function TaTrackOverview({ people, selfId, selfName }: { people: { id: string; name: string; active: boolean }[]; selfId: string; selfName: string }) {
-  const canAll = people.length > 0;
+export function TaTrackOverview({ people, canAll: canAllProp, selfId, selfName }: { people: { id: string; name: string; active: boolean }[]; canAll?: boolean; selfId: string; selfName: string }) {
+  const canAll = canAllProp ?? people.length > 0;
   const [period, setPeriod] = useState<Period>("week");
   const [customFrom, setCustomFrom] = useState(() => trackingDay(Date.now() - 6 * 86400000));
   const [customTo, setCustomTo] = useState(() => trackingDay());
   const [scope, setScope] = useState<"all" | "one">(canAll ? "all" : "one");
-  const [selectedId, setSelectedId] = useState(() => (canAll ? people[0]?.id ?? selfId : selfId));
+  const [selectedId, setSelectedId] = useState(() => (canAll ? (people[0]?.id ?? "") : selfId));
 
   const [group, setGroup] = useState<Group | null>(null);
   const [single, setSingle] = useState<Analytics | null>(null);
@@ -116,17 +117,17 @@ export function TaTrackOverview({ people, selfId, selfName }: { people: { id: st
 
   const catColors = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c9)"];
 
-  // Horizontal bars: either by TA (All TAs) or by Task (One TA)
+  // Horizontal bars: either by TA (All TAs) or by Task (One TA) — show all TAs with exact duration
   const barRows = scope === "all" && group
-    ? teamList.slice(0, 7).map(p => ({
-        name: p.name.split(" ")[0],
+    ? teamList.map(p => ({
+        name: p.name,
         value: p.workedMs,
-        display: hoursShort(p.workedMs),
+        display: duration(p.workedMs),
       }))
-    : (tasks?.tasks ?? []).slice(0, 7).map(t => ({
+    : (tasks?.tasks ?? []).map(t => ({
         name: catalog[t.task]?.label ?? t.task,
         value: t.foregroundMs,
-        display: hoursShort(t.foregroundMs),
+        display: duration(t.foregroundMs),
       }));
   const maxBar = Math.max(1, ...barRows.map(b => b.value));
 
@@ -168,20 +169,21 @@ export function TaTrackOverview({ people, selfId, selfName }: { people: { id: st
               </button>
             ))}
           </div>
-          {canAll && (
-            <div className="pill-group" role="group" aria-label="Scope">
-              <button type="button" className="pill" aria-pressed={scope === "all"} onClick={() => setScope("all")}>All TAs</button>
-              <button type="button" className="pill" aria-pressed={scope === "one"} onClick={() => setScope("one")}>One TA</button>
-            </div>
-          )}
-          {scope === "one" && canAll && (
-            <select aria-label="Select TA" value={selectedId} onChange={e => setSelectedId(e.target.value)}>
-              {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          )}
           <button type="button" className="icon-btn" onClick={exportCsv} title="Export CSV" aria-label="Export CSV">↓</button>
         </div>
       </div>
+
+      {canAll && (
+        <TaTagBar
+          people={people}
+          selectedId={scope === "all" ? "" : selectedId}
+          includeAll
+          onSelect={id => {
+            if (!id) setScope("all");
+            else { setSelectedId(id); setScope("one"); }
+          }}
+        />
+      )}
 
       {period === "custom" && (
         <div className="row" style={{ marginTop: 0 }}>
@@ -216,7 +218,7 @@ export function TaTrackOverview({ people, selfId, selfName }: { people: { id: st
                   >
                     <DualRing outerPct={outerPct} innerPct={innerPct} text={initials(p.name)} />
                     <span className="ring-name">{p.name}</span>
-                    <span className="ring-sub">{hoursShort(p.workedMs)} · {taskCount} tasks</span>
+                    <span className="ring-sub">{duration(p.workedMs)} · {taskCount} tasks</span>
                     {idx === 0 && p.workedMs > 0 && <span className="top-badge">★ Top</span>}
                   </button>
                 );
@@ -244,7 +246,7 @@ export function TaTrackOverview({ people, selfId, selfName }: { people: { id: st
           </div>
           <div className="time-goes">
             <div className="time-big">
-              <strong>{hoursShort(avgWorkedMs)}</strong>
+              <strong>{duration(avgWorkedMs)}</strong>
               <span>{scope === "all" ? "avg / TA" : "total active"}</span>
             </div>
             <ul className="dot-list">
@@ -303,6 +305,61 @@ export function TaTrackOverview({ people, selfId, selfName }: { people: { id: st
           </div>
         </section>
       </div>
+
+      {scope === "all" && teamList.length > 0 && (
+        <section className="panel" style={{ marginTop: 16 }}>
+          <div className="panel-head">
+            <h2>Segregated TA Breakdown</h2>
+            <p>Exact active time, browser vs. outside time, status, top sites, and tracked tasks per TA</p>
+          </div>
+          <div className="table-wrap flat">
+            <table>
+              <thead>
+                <tr>
+                  <th>TA</th>
+                  <th>Status</th>
+                  <th>Active time</th>
+                  <th>Inside browser</th>
+                  <th>Outside browser</th>
+                  <th>Idle / Away</th>
+                  <th>Top sites</th>
+                  <th>Top tasks</th>
+                </tr>
+              </thead>
+              <tbody>
+                {teamList.map(p => {
+                  const status = p.enabled ? { cls: "active", label: "Active" }
+                    : p.stoppedAt ? { cls: "stopped", label: "Stopped for day" }
+                    : p.lastSyncAt ? { cls: "paused", label: "Paused" }
+                    : { cls: "offline", label: "Not synced" };
+                  const topSites = (p.topDomains ?? []).slice(0, 3).map(d => `${d.domain} (${duration(d.foregroundMs)})`).join(", ") || "—";
+                  const pTasks = Object.entries(taskByUser.get(p.userId)?.tasks ?? {})
+                    .sort((a, b) => b[1] - a[1])
+                    .slice(0, 3)
+                    .map(([id, ms]) => `${catalog[id]?.label ?? id} (${duration(ms)})`)
+                    .join(", ") || "—";
+                  return (
+                    <tr key={p.userId}>
+                      <td>
+                        <button type="button" className="name" style={{ border: 0, background: "none", padding: 0, cursor: "pointer", font: "inherit", fontWeight: 600 }} onClick={() => { setSelectedId(p.userId); setScope("one"); }}>
+                          {p.name}
+                        </button>
+                      </td>
+                      <td><span className={`status-badge ${status.cls}`}>{status.label}</span></td>
+                      <td><strong>{duration(p.workedMs)}</strong></td>
+                      <td>{duration(p.insideMs)}</td>
+                      <td>{duration(p.outsideMs)}</td>
+                      <td>{duration(p.awayMs)}</td>
+                      <td className="soft">{topSites}</td>
+                      <td className="soft">{pTasks}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </>
   );
 }

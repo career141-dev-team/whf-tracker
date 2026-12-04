@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { duration, linkedinKind, trackingDay } from "@/lib/tracking";
 import { rangeFrom, Spans } from "../Analytics";
+import { TaTagBar } from "../TaTagBar";
 
 type LinkItem = {
   date: string;
@@ -15,12 +16,16 @@ type LinkItem = {
   clicks: number;
 };
 
-const QUICK_DOMAINS = ["", "new.career141.com", "tasystem.career141.com", "aura.career141.com", "linkedin.com"];
+const QUICK_DOMAINS = ["", "new.career141.com", "tasystem.career141.com", "aura.career141.com", "linkedin.com", "chatgpt.com", "docs.google.com"];
 
-export function LinksView({ people, selfId }: { people: { id: string; name: string; active: boolean }[]; selfId: string }) {
+export function LinksView({ people, selfId, fixedUserId, fixedDate }: { people: { id: string; name: string; active: boolean }[]; selfId: string; fixedUserId?: string; fixedDate?: string }) {
   const canAll = people.length > 0;
-  const [userId, setUserId] = useState(() => (canAll ? people[0]?.id ?? selfId : selfId));
-  const [date, setDate] = useState(() => trackingDay());
+  const [localUserId, setLocalUserId] = useState(() => (canAll ? people[0]?.id ?? selfId : selfId));
+  const [localDate, setLocalDate] = useState(() => trackingDay());
+  const userId = fixedUserId ?? localUserId;
+  const date = fixedDate ?? localDate;
+  const setUserId = setLocalUserId;
+  const setDate = setLocalDate;
   const [span, setSpan] = useState(1);
   const [domain, setDomain] = useState("");
   const [search, setSearch] = useState("");
@@ -61,19 +66,15 @@ export function LinksView({ people, selfId }: { people: { id: string; name: stri
         <Spans span={span} onChange={setSpan} />
       </div>
 
+      {!fixedUserId && canAll && <TaTagBar people={people} selectedId={userId} onSelect={setUserId} />}
+
       <div className="row" style={{ marginTop: 0 }}>
-        {canAll && (
+        {!fixedDate && (
           <label className="field">
-            TA
-            <select value={userId} onChange={e => setUserId(e.target.value)}>
-              {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
+            End date
+            <input type="date" value={date} min={trackingDay(Date.now() - 29 * 86400000)} max={trackingDay()} onChange={e => setDate(e.target.value)} />
           </label>
         )}
-        <label className="field">
-          End date
-          <input type="date" value={date} min={trackingDay(Date.now() - 29 * 86400000)} max={trackingDay()} onChange={e => setDate(e.target.value)} />
-        </label>
         <label className="field" style={{ flex: "1 1 220px" }}>
           Search URL or page title
           <input type="search" placeholder="e.g. candidate, opening, recruiter…" value={search} onChange={e => setSearch(e.target.value)} />

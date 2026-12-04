@@ -7,46 +7,58 @@
 </head>
 <body class="popup">
   <main>
-    <div class="eyebrow">CAREER141</div>
-    <h1>Work From Home Tracker</h1>
-
-    <div id="status-pill" class="status-pill" data-state="signed-out">
-      <span class="dot" aria-hidden="true"></span>
-      <span id="status" role="status">Loading…</span>
+    <div class="header">
+      <div>
+        <div class="eyebrow">career141 · TA Track</div>
+        <h1>WFH Tracker</h1>
+      </div>
+      <div id="status-pill" class="status-pill" data-state="signed-out">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="status" role="status">Loading…</span>
+      </div>
     </div>
+
     <p id="account" class="account muted" hidden></p>
 
-    <div id="email-group">
+    <div id="email-group" class="card">
       <label for="email">Career141 email</label>
       <input id="email" type="email" autocomplete="email" placeholder="you@career141.com">
     </div>
 
     <div id="access" class="notice" hidden>
-      <strong>Website access is off.</strong> Click Allow access so the tracker can run.
+      <strong>Website access is off.</strong> Allow access to start tracking.
       <div class="actions"><button id="allow">Allow access</button></div>
     </div>
 
     <p id="clock" class="notice" role="alert" hidden></p>
 
     <div id="upgrade" class="notice" hidden>
-      <strong>Task tracking update:</strong> Tick the box below and click Accept to enable task-level tracking.
+      <strong>Update:</strong> Tick the box below and click Accept.
       <div class="actions"><button id="accept">Accept</button></div>
     </div>
 
     <div id="consent-group" class="consent-group">
       <label class="check">
         <input id="consent" type="checkbox">
-        <span>I agree to share visited sites, page titles, task context, active/idle time, and click activity with Career141 WFH Tracker while tracking is on.</span>
+        <span>We collect your work activity data while tracking is on.</span>
       </label>
       <details class="privacy-details">
-        <summary>What's shared &amp; excluded</summary>
-        <p>Shares domains, page paths (without search or #hash parameters), page titles, active section/tab headings for task timing, active/idle time, and click labels. Typed text, passwords, and email contents (Gmail, Yahoo, Outlook subjects) are never collected.</p>
+        <summary>View agreement</summary>
+        <p>Shares visited domains, page paths (without search or #hash parameters), page titles, task context, active/idle time, and click labels while tracking is on. Typed text, passwords, and email contents (Gmail, Yahoo, Outlook subjects) are never collected.</p>
       </details>
     </div>
 
+    <div id="task-group" class="card" hidden>
+      <label for="active-task">Current task (optional)</label>
+      <select id="active-task">
+        <option value="">Auto-detect from page</option>
+      </select>
+    </div>
+
     <div class="actions">
-      <button id="start">Start tracking</button>
+      <button id="start">Start</button>
       <button id="pause" class="secondary">Pause</button>
+      <button id="stop" class="secondary danger">Stop</button>
     </div>
 
     <div id="break-actions" class="actions break-actions" hidden>
@@ -59,13 +71,13 @@
     <p id="error" role="alert"></p>
 
     <details class="settings">
-      <summary>Connection settings</summary>
-      <label for="origin">Tracker URL</label>
-      <input id="origin" type="url" value="https://wfh.career141.com">
+      <summary>Settings</summary>
+      <label for="origin">Server URL</label>
+      <input id="origin" type="url" value="https://new.career141.com">
       <p id="destination" class="muted small"></p>
     </details>
 
-    <footer>Sign in on wfh.career141.com first. Incognito windows are not tracked.</footer>
+    <footer>Sign in at new.career141.com first.</footer>
   </main>
   <script src="popup.js" type="module"></script>
 </body>
