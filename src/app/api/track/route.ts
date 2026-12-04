@@ -1,5 +1,6 @@
 import { currentUser } from "@/lib/session";
 import { convexMutation, convexQuery } from "@/lib/convexServer";
+import { resolveTrackActor } from "@/lib/trackAuth";
 import { validTrackingDate, type TrackingReport } from "@/lib/tracking";
 
 export const dynamic = "force-dynamic";
@@ -14,14 +15,20 @@ function sameOrigin(req: Request) {
 const failure = (error: unknown) => Response.json({ error: error instanceof Error ? error.message : "Tracking is unavailable." }, { status: 503 });
 
 export async function GET(req: Request) {
-  const user = await currentUser();
-  if (!user) return Response.json({ error: "Sign in to continue." }, { status: 401 });
+  const actor = await resolveTrackActor(req);
+  if (actor.kind === "error") return Response.json({ error: actor.message }, { status: actor.status });
   const params = new URL(req.url).searchParams;
   const date = params.get("date") ?? "";
   if (!validTrackingDate(date)) return Response.json({ error: "Choose a date within the last 30 days." }, { status: 400 });
+  if (actor.kind === "empty") return Response.json({ rows: [], devices: [] } satisfies TrackingReport, { headers: { "Cache-Control": "no-store" } });
   try {
     // Convex enforces the rule: a plain user's userId is ignored there.
-    const report = await convexQuery<TrackingReport>("tracking:report", { actorId: user.id, date, ...(params.get("userId") ? { userId: params.get("userId") } : {}) });
+    const report = await convexQuery<TrackingReport>("tracking:report", {
+      actorId: actor.actorId,
+      date,
+      ...(params.get("userId") ? { userId: params.get("userId") } : {}),
+      ...(actor.serviceRole ? { serviceRole: actor.serviceRole } : {}),
+    });
     return Response.json(report, { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return failure(error); }
 }
