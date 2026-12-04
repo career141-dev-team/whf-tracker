@@ -242,10 +242,23 @@ assert.equal(core.taskOf("aura.career141.com", "/candidates/123", "CV Upload | A
 assert.equal(core.taskOf("new.career141.com", "/openings/45/jd", "Job Description"), "jd_prep");
 assert.equal(core.taskOf("tasystem.career141.com", "/snippets/new", "Create Snippet"), "snippet_create");
 assert.equal(core.taskOf("www.linkedin.com", "/talent/post", "Create Recruiter Post"), "linkedin_recruiter_post");
+assert.equal(core.taskOf("www.linkedin.com", "/search/results/people/", "Search"), "linkedin_search");
+assert.equal(core.taskOf("www.linkedin.com", "/in/john-doe/", "Profile"), "candidate_research");
+assert.equal(core.taskOf("chatgpt.com", "/c/123", "", "Salary benchmark for Senior Dev"), "market_benchmarking");
+assert.equal(core.taskOf("chatgpt.com", "/c/456", "", "Target company mapping"), "company_mapping");
+assert.equal(core.taskOf("docs.google.com", "/spreadsheets/d/abc/edit", "", "Client Candidate Tracker"), "candidate_addition");
+assert.equal(core.taskOf("ta-system.career141.com", "/openings/45/strategies", ""), "strategy_execution");
+assert.equal(core.taskOf("new.career141.com", "/strategy/45", ""), "strategy_execution");
+assert.equal(core.taskOf("ta-system.career141.com", "/openings/45/hh/research", "Benchmark"), "market_benchmarking");
+assert.equal(core.taskOf("ta-system.career141.com", "/openings/45/hh", ""), "candidate_research");
+assert.equal(core.taskOf("ta-system.career141.com", "/openings/45/database", ""), "candidate_addition");
+assert.equal(core.taskOf("ta-system.career141.com", "/openings/45/pipeline/shortlist", ""), "job_allocation");
+assert.equal(core.taskOf("ta-system.career141.com", "/openings/45/eod", ""), "eod_midday_report");
+assert.equal(core.taskOf("ta-system.career141.com", "/search", ""), "search_refinement");
 assert.equal(core.taskOf("www.facebook.com", "/groups/jobs123", "Create Post"), "social_media_post");
 
 vm.runInNewContext(source, { ...context });
-Object.assign(storage.tracker, { enabled: true, consentVersion: core.CONSENT_VERSION, tasks: {}, timeline: [], cursor: null, breakMode: "" });
+Object.assign(storage.tracker, { enabled: true, consentVersion: core.CONSENT_VERSION, tasks: {}, timeline: [], cursor: null, breakMode: "", stoppedAt: 0, manualTask: "" });
 activeUrl = "https://aura.career141.com/candidates/99"; activeTitle = "Candidate Profile"; focused = true; idleState = "active";
 await send({ type: "status" });
 clock += 15000;
@@ -253,6 +266,25 @@ await send({ type: "activity", clicks: 2, scrolls: 0, movementSeconds: 3, events
 clock += 15000;
 await send({ type: "status" });
 assert.equal(Object.values(storage.tracker.tasks).some((r: any) => r.task === "salary_details" && r.domain === "aura.career141.com" && r.foregroundMs === 15000 && r.clicks === 2), true, "task time and clicks are accumulated");
+
+// Manual task override for outside-browser work (e.g. desktop Excel) and Stop (End Day) button.
+await send({ type: "set-task", task: "market_benchmarking" });
+assert.equal(storage.tracker.manualTask, "market_benchmarking");
+focused = false;
+await send({ type: "status" });
+clock += 10000;
+await send({ type: "status" });
+assert.equal(Object.values(storage.tracker.tasks).some((r: any) => r.task === "market_benchmarking" && r.domain === "desktop.app" && r.foregroundMs === 10000), true, "outside-browser work credits selected manual task");
+
+await send({ type: "stop" });
+assert.equal(storage.tracker.enabled, false);
+assert.equal(storage.tracker.stoppedAt > 0, true, "stop records end-of-day timestamp");
+assert.equal(storage.tracker.manualTask, "");
+assert.equal(uploads.some((u: any) => u.body.stoppedAt === storage.tracker.stoppedAt), true, "stop syncs stoppedAt to server");
+
+await send({ type: "start-break", breakType: "lunch" });
+assert.equal(storage.tracker.breakMode, "", "cannot start break after stopping for the day");
+storage.tracker.enabled = true;
 await send({ type: "start-break", breakType: "lunch" });
 assert.equal(storage.tracker.breakMode, "lunch");
 clock += 20000;

@@ -13,10 +13,12 @@ export async function GET(req: Request) {
   }
   try {
     const users = actor.serviceRole
-      ? await convexQuery<{ _id: string; name: string; email: string; isActive: boolean }[]>("users:listForService")
-      : await convexQuery<{ _id: string; name: string; email: string; isActive: boolean }[]>("users:list", { actorId: actor.actorId });
+      ? await convexQuery<{ _id: string; name: string; email: string; role: string; isActive: boolean; trackAdminDetails?: boolean }[]>("users:listForService")
+      : await convexQuery<{ _id: string; name: string; email: string; role: string; isActive: boolean; trackAdminDetails?: boolean }[]>("users:list", { actorId: actor.actorId });
     return Response.json(
-      users.map(u => ({ id: u._id, name: u.name, email: u.email, active: u.isActive })),
+      users
+        .filter(u => u.role !== "admin" || u.trackAdminDetails === true)
+        .map(u => ({ id: u._id, name: u.name, email: u.email, active: u.isActive })),
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
@@ -43,7 +45,14 @@ export async function POST(req: Request) {
   const input = await req.json().catch(() => ({})) as Record<string, unknown>;
   try {
     // Convex checks that the actor is an admin.
-    await convexMutation("users:save", { actorId: user.id, email: String(input.email ?? ""), name: String(input.name ?? ""), role: input.role, isActive: input.isActive === true });
+    await convexMutation("users:save", {
+      actorId: user.id,
+      email: String(input.email ?? ""),
+      name: String(input.name ?? ""),
+      role: input.role,
+      isActive: input.isActive === true,
+      ...(typeof input.trackAdminDetails === "boolean" ? { trackAdminDetails: input.trackAdminDetails } : {}),
+    });
     return Response.json({ ok: true });
   } catch (error) { return Response.json({ error: error instanceof Error ? error.message : "Could not save." }, { status: 400 }); }
 }

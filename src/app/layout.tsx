@@ -1,4 +1,5 @@
 import { ClerkProvider } from "@clerk/nextjs";
+import { ThemeInit } from "./ThemeInit";
 import "./globals.css";
 
 export const metadata = {
@@ -6,15 +7,12 @@ export const metadata = {
   description: "Career141 Work From Home & TA Activity Tracker.",
 };
 
-const themeScript = `(function(){try{var t=localStorage.getItem('wfh-theme');if(!t)t=window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme='light';}})();`;
-
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
-      </head>
+      <head />
       <body>
+        <ThemeInit />
         <ClerkProvider>{children}</ClerkProvider>
       </body>
     </html>

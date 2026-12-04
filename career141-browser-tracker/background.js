@@ -79,10 +79,10 @@ function systemOrigin(value) {
   return url.origin;
 }
 
-async function upload(pairing, rows, enabled, pages = [], pageDetail = false, timeline = {}) {
+async function upload(pairing, rows, enabled, pages = [], pageDetail = false, timeline = {}, stoppedAt = 0) {
   const response = await fetch(`${pairing.origin}/api/track/upload`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pairing.token}` },
-    body: JSON.stringify({ rows, pages, enabled, pageDetail, client: CLIENT, hostAccess, ...timeline }), signal: AbortSignal.timeout(10000), credentials: 'omit', redirect: 'error'
+    body: JSON.stringify({ rows, pages, enabled, pageDetail, client: CLIENT, hostAccess, ...(stoppedAt ? { stoppedAt } : {}), ...timeline }), signal: AbortSignal.timeout(10000), credentials: 'omit', redirect: 'error'
   });
   const data = await response.json();
   if (!response.ok || !data.ok) {
@@ -112,7 +112,7 @@ async function sync(state, force = false) {
     // An empty upload still reports pause/start and confirms the connection.
     for (let offset = 0; offset < Math.max(entries.length, 1); offset += 200) {
       const batch = entries.slice(offset, offset + 200);
-      await upload(pairing, batch.map(([, { name, ...row }]) => row), state.enabled, [], pageDetail);
+      await upload(pairing, batch.map(([, { name, ...row }]) => row), state.enabled, [], pageDetail, {}, state.stoppedAt || 0);
       for (const [key, row] of batch) sent[key] = row.lastSeen;
     }
     pairing.sent = Object.fromEntries(Object.keys(state.rows).filter(key => sent[key] !== undefined).map(key => [key, sent[key]]));
@@ -168,6 +168,8 @@ async function read() {
   state.pages ||= {};
   state.tasks ||= {};
   state.breakMode ||= '';
+  state.stoppedAt ||= 0;
+  state.manualTask ||= '';
   state.consentVersion ||= 0;
   state.timeline ||= [];
   state.clickLog ||= [];
@@ -218,12 +220,15 @@ async function checkpoint(command, sender) {
     state.consent = true;
     state.consentVersion = CONSENT_VERSION;
     state.enabled = true;
+    state.stoppedAt = 0;
   }
   if (command?.type === 'accept-page-detail') {
     if (command.consent !== true) throw new Error('Tick the notice box before accepting.');
     state.consentVersion = CONSENT_VERSION;
   }
   if (command?.type === 'pause') { state.enabled = false; state.breakMode = ''; }
+  if (command?.type === 'stop') { state.enabled = false; state.breakMode = ''; state.stoppedAt = now; state.manualTask = ''; }
+  if (command?.type === 'set-task') { state.manualTask = TASK_IDS.has(command.task) ? command.task : ''; }
   if (command?.type === 'start-break' && state.enabled) { state.breakMode = command.breakType === 'lunch' ? 'lunch' : 'break'; }
   if (command?.type === 'end-break') { state.breakMode = ''; }
   if (command?.type === 'clear') {
@@ -239,7 +244,8 @@ async function checkpoint(command, sender) {
     const recentContext = state.lastContext && state.lastContext.domain === tab.domain && now - state.lastContext.at < 60000 ? state.lastContext.context : '';
     const context = command?.type === 'activity' && typeof command.context === 'string' && sender?.tab?.id === tab.tabId ? command.context.slice(0, 200) : recentContext;
     if (command?.type === 'activity' && sender?.tab?.id === tab.tabId) state.lastContext = { domain: tab.domain, context, at: now };
-    const task = state.consentVersion >= CONSENT_VERSION ? taskOf(tab.domain, page?.path || '', context) : '';
+    const autoTask = state.consentVersion >= CONSENT_VERSION ? taskOf(tab.domain, page?.path || '', context, tab.title) : '';
+    const task = state.manualTask && TASK_IDS.has(state.manualTask) ? state.manualTask : autoTask;
     state.cursor = { tabId: tab.tabId, domain: tab.domain, page, title: page && titleAllowed(page.domain) ? cleanTitle(tab.title) : '', task, at: now, active: idle === 'active' };
     // Validate sender and foreground tab; never trust page-provided URLs.
     if (command?.type === 'activity' && idle === 'active' && sender?.tab?.id === tab.tabId && !sender.tab.incognito && domainOf(sender.url) === tab.domain) {
@@ -278,13 +284,14 @@ async function checkpoint(command, sender) {
     }
   } else if (state.enabled && tab === false && state.consentVersion >= TIMELINE_CONSENT_VERSION && chrome.idle) {
     // Without an idle API (Safari) use outside the browser cannot be told from being away, so that time is left out.
-    state.cursor = { at: now, active: idle === 'active' };
+    const task = state.manualTask && TASK_IDS.has(state.manualTask) ? state.manualTask : '';
+    state.cursor = { at: now, active: idle === 'active', ...(task ? { task } : {}) };
   }
   state.updatedAt = now;
   await chrome.storage.local.set({ tracker: state });
   // Some browsers support the badge only in part; a failure there must not stop saving and uploading.
   await badge(state).catch(() => {});
-  await sync(state, command?.type === 'start' || command?.type === 'pause');
+  await sync(state, command?.type === 'start' || command?.type === 'pause' || command?.type === 'stop');
   return state;
 }
 
@@ -322,7 +329,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     signIn(message).then(state => sendResponse({ ok: true, state })).catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
-  if (!['activity', 'start', 'pause', 'status', 'accept-page-detail', 'start-break', 'end-break'].includes(message.type)) return false;
+  if (!['activity', 'start', 'pause', 'stop', 'set-task', 'status', 'accept-page-detail', 'start-break', 'end-break'].includes(message.type)) return false;
   serial(() => checkpoint(message, sender))
     .then(state => sendResponse({ ok: true, ...(message.type === 'activity' ? {} : { state }) }))
     .catch(error => sendResponse({ ok: false, error: error.message }));

@@ -35,11 +35,17 @@ export function Tasks({ date, userId, refreshed, span, onSpan }: { date: string;
   const byId = new Map(data.tasks.map(t => [t.task, t]));
   const totalMs = data.tasks.reduce((s, t) => s + t.foregroundMs, 0);
   const totalActiveMs = data.tasks.reduce((s, t) => s + t.activeMs, 0);
-  const profileMs = data.tasks.filter(t => catalog[t.task]?.group === "Candidate Profile").reduce((s, t) => s + t.foregroundMs, 0);
-  const sourcingMs = data.tasks.filter(t => catalog[t.task]?.group === "Job & Sourcing").reduce((s, t) => s + t.foregroundMs, 0);
+  const profileMs = data.tasks.filter(t => catalog[t.task]?.group === "Candidate Profile & Addition").reduce((s, t) => s + t.foregroundMs, 0);
+  const sourcingMs = data.tasks.filter(t => catalog[t.task]?.group === "Job & Sourcing" || catalog[t.task]?.group === "LinkedIn Sourcing & Research").reduce((s, t) => s + t.foregroundMs, 0);
   const top = data.tasks[0];
 
-  const groups = ["Candidate Profile", "Job & Sourcing"] as const;
+  const groups = [
+    "LinkedIn Sourcing & Research",
+    "Research & Benchmarking",
+    "Job & Sourcing",
+    "Candidate Profile & Addition",
+    "Follow-ups",
+  ] as const;
 
   return (
     <div className="analytics">

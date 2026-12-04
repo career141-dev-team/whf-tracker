@@ -1,5 +1,4 @@
-import { convexQuery } from "@/lib/convexServer";
-import { getCurrentUser } from "@/lib/session";
+import { getCurrentUser, listPeople } from "@/lib/session";
 import { canViewAll } from "@/lib/tracking";
 import { Shell } from "./Shell";
 import { TaTrackOverview } from "./TaTrackOverview";
@@ -8,12 +7,13 @@ export const dynamic = "force-dynamic";
 
 export default async function Home() {
   const user = await getCurrentUser();
-  const people = canViewAll(user.role)
-    ? (await convexQuery<{ _id: string; name: string; isActive: boolean }[]>("users:list", { actorId: user.id })).map(u => ({ id: u._id, name: u.name, active: u.isActive }))
+  const canAll = canViewAll(user.role);
+  const people = canAll
+    ? (await listPeople(user)).map(u => ({ id: u.id, name: u.name, active: u.active }))
     : [];
   return (
     <Shell user={user}>
-      <TaTrackOverview people={people} selfId={user.id} selfName={user.name} />
+      <TaTrackOverview people={people} canAll={canAll} selfId={user.id} selfName={user.name} />
     </Shell>
   );
 }

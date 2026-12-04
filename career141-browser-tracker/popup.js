@@ -1,5 +1,27 @@
+import { TASK_CATALOG } from './core.js';
+
 const $ = id => document.getElementById(id);
 const ALL_SITES = { origins: ['http://*/*', 'https://*/*'] };
+
+// Populate the optional manual task override dropdown grouped by category.
+const taskSelect = $('active-task');
+const byGroup = new Map();
+for (const [id, meta] of Object.entries(TASK_CATALOG)) {
+  const list = byGroup.get(meta.group) || [];
+  list.push([id, meta.label]);
+  byGroup.set(meta.group, list);
+}
+for (const [group, items] of byGroup) {
+  const optgroup = document.createElement('optgroup');
+  optgroup.label = group;
+  for (const [id, label] of items) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = label;
+    optgroup.appendChild(opt);
+  }
+  taskSelect.appendChild(optgroup);
+}
 
 async function send(payload) {
   $('error').textContent = '';
@@ -12,13 +34,15 @@ async function send(payload) {
     const tracking = connected && state.enabled;
     const onBreak = tracking && Boolean(state.breakMode);
 
-    $('status-pill').dataset.state = onBreak ? 'paused' : tracking ? 'on' : connected ? 'paused' : 'signed-out';
+    const stopped = connected && !tracking && Boolean(state.stoppedAt);
+
+    $('status-pill').dataset.state = onBreak ? 'paused' : tracking ? 'on' : stopped ? 'stopped' : connected ? 'paused' : 'signed-out';
     $('status').textContent = onBreak
-      ? `On ${state.breakMode === 'lunch' ? 'Lunch' : 'Break'} · ${state.name}`
-      : tracking ? `Tracking ON · ${state.name}` : connected ? 'Paused' : 'Not signed in';
+      ? `${state.breakMode === 'lunch' ? 'Lunch' : 'Break'} · ${state.name}`
+      : tracking ? `Active · ${state.name}` : stopped ? 'Stopped for the day' : connected ? 'Paused' : 'Signed out';
 
     $('account').hidden = !connected;
-    $('account').textContent = connected ? `Signed in as ${pairing.email}` : '';
+    $('account').textContent = connected ? pairing.email : '';
 
     $('origin').value = pairing?.origin || $('origin').value;
     $('email').value = pairing?.email || $('email').value;
@@ -34,9 +58,13 @@ async function send(payload) {
     $('upgrade').hidden = !(tracking && state.consentVersion < 4);
     $('accept').disabled = !$('consent').checked;
 
-    $('start').textContent = connected ? 'Resume' : 'Start tracking';
+    $('task-group').hidden = !tracking;
+    $('active-task').value = state.manualTask || '';
+    $('start').textContent = connected ? (stopped ? 'Start' : 'Continue') : 'Start';
     $('start').disabled = tracking;
     $('pause').disabled = !tracking;
+    $('stop').disabled = !tracking && !connected;
+    $('stop').hidden = !connected || stopped;
 
     $('break-actions').hidden = !tracking;
     $('lunch').hidden = onBreak;
@@ -52,7 +80,7 @@ async function send(payload) {
     $('clock').hidden = Math.abs(pairing?.clockSkewMs ?? 0) <= 60000;
     $('clock').textContent = `Clock is ${Math.abs(skew)} min ${skew > 0 ? 'behind' : 'ahead'}. Enable automatic time so activity isn't lost.`;
 
-    $('sync').textContent = pairing?.error || (pairing?.lastSyncAt ? `Last upload: ${new Date(pairing.lastSyncAt).toLocaleTimeString()}` : 'No uploads yet.');
+    $('sync').textContent = pairing?.error || (stopped && state.stoppedAt ? `Stopped at ${new Date(state.stoppedAt).toLocaleTimeString()}` : pairing?.lastSyncAt ? `Last sync: ${new Date(pairing.lastSyncAt).toLocaleTimeString()}` : 'Not synced yet.');
   } catch (error) {
     $('error').textContent = error.message;
     $('start').disabled = false;
@@ -72,6 +100,8 @@ $('allow').onclick = async () => {
 };
 
 $('pause').onclick = () => send({ type: 'pause' });
+$('stop').onclick = () => send({ type: 'stop' });
+$('active-task').onchange = () => send({ type: 'set-task', task: $('active-task').value });
 $('lunch').onclick = () => send({ type: 'start-break', breakType: 'lunch' });
 $('short-break').onclick = () => send({ type: 'start-break', breakType: 'break' });
 $('end-break').onclick = () => send({ type: 'end-break' });

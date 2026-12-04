@@ -5,7 +5,7 @@
   let movement = new Set();
   let lastScroll = 0;
   let lastSection = '';
-  const CONTEXT_HOSTS = /(^|\.)(career141\.com|linkedin\.com|facebook\.com|web\.whatsapp\.com)$|^localhost$/;
+  const CONTEXT_HOSTS = /(^|\.)(career141\.com|linkedin\.com|facebook\.com|web\.whatsapp\.com|chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com|perplexity\.ai|docs\.google\.com|excel\.office\.com|onedrive\.live\.com)$|^localhost$/;
   const clean = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   function sectionOf(el) {
     if (!(el instanceof Element)) return '';

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Career141 Work From Home Tracker",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Opt-in work activity tracker for Career141 Work From Home Tracker.",
   "minimum_chrome_version": "121",
   "icons": {

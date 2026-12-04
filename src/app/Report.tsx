@@ -11,18 +11,20 @@ import { GroupView } from "./GroupView";
 import { Linkedin } from "./Linkedin";
 import { Tasks } from "./Tasks";
 import { IdleAnalysis } from "./IdleAnalysis";
+import { TaTagBar } from "./TaTagBar";
+import { LinksView } from "./links/LinksView";
 
 const STEP = 50;
 
-export function Report({ people }: { people: { id: string; name: string; active: boolean }[] }) {
+export function Report({ people, selfId = "", initialView = "live" }: { people: { id: string; name: string; active: boolean }[]; selfId?: string; initialView?: "live" | "links" | "sites" | "tasks" | "idle" | "charts" | "linkedin" | "team" }) {
   const [date, setDate] = useState(() => trackingDay());
-  const [userId, setUserId] = useState("");
+  const [userId, setUserId] = useState(() => (people[0]?.id ?? ""));
   const [report, setReport] = useState<TrackingReport | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [updated, setUpdated] = useState(0);
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [view, setView] = useState<"live" | "sites" | "tasks" | "idle" | "charts" | "linkedin" | "team">("live");
+  const [view, setView] = useState<"live" | "links" | "sites" | "tasks" | "idle" | "charts" | "linkedin" | "team">(initialView);
   const [span, setSpan] = useState(1);
   // Team-wide views read rollups only: they skip the live report and reload on a 5-minute tick or a manual refresh.
   const [tick, setTick] = useState(0);
@@ -95,27 +97,37 @@ export function Report({ people }: { people: { id: string; name: string; active:
   };
   const cards = [["Time on website", "foregroundMs", "Time this website was the selected tab while the browser was in focus."], ["Active time", "activeMs", "Website time when mouse or keyboard use was detected in the last 10 minutes."], ["Inactive time", "idleMs", "Website time with no mouse or keyboard use for 10 minutes, or a locked computer."]] as const;
   return <>
-    <h1>Activity report</h1>
-    <p className="soft">Website activity · Asia/Colombo · Last 30 days</p>
-    <div className="row">
-      {people.length > 0 && <label className="field">Person<select value={userId} onChange={e => { setReport(null); setUserId(e.target.value); }}><option value="">Everyone</option>{people.map(u => <option key={u.id} value={u.id}>{u.name}{u.active ? "" : " (inactive)"}</option>)}</select></label>}
+    {people.length > 0 && (
+      <TaTagBar
+        people={people}
+        selectedId={userId}
+        includeAll
+        allLabel="Everyone"
+        onSelect={id => { setReport(null); setUserId(id); }}
+      />
+    )}
+    <div className="row" style={{ marginTop: 0 }}>
       <label className="field">Date<input type="date" min={trackingDay(Date.now() - 30 * 86400000)} max={trackingDay()} value={date} onChange={e => { setReport(null); setDate(e.target.value); }} /></label>
       <button disabled={loading} onClick={() => { setManual(n => n + 1); if (!groupMode) void refresh(); }}>{loading ? "Loading…" : "Refresh"}</button>
       <button disabled={!rows.length || loading} onClick={exportCsv}>Export CSV</button>
     </div>
     <div className="tabs" role="group" aria-label="Log view">
       <button aria-pressed={view === "live"} onClick={() => setView("live")}>Real-time</button>
+      <button aria-pressed={view === "links"} onClick={() => setView("links")}>Filter by Links</button>
+      <button aria-pressed={view === "sites"} onClick={() => setView("sites")}>By website</button>
       <button aria-pressed={view === "tasks"} onClick={() => setView("tasks")}>Tasks</button>
       <button aria-pressed={view === "idle"} onClick={() => setView("idle")}>Idle &amp; Breaks</button>
-      <button aria-pressed={view === "sites"} onClick={() => setView("sites")}>By website</button>
-      <button aria-pressed={view === "charts"} onClick={() => setView("charts")}>Analytics</button>
       <button aria-pressed={view === "linkedin"} onClick={() => setView("linkedin")}>LinkedIn</button>
       {people.length > 0 && <button aria-pressed={view === "team"} onClick={() => setView("team")}>Team</button>}
     </div>
     {error && <p role="alert" className="alert">{error}</p>}
     {!groupMode && <div className="cards">{cards.map(([label, field, hint]) => <div className="card" key={field}><span className="soft" title={hint}>{label}</span><strong>{report ? duration(total(field)) : "—"}</strong></div>)}</div>}
     {!groupMode && <p role="status" className="soft">{report ? `${recent} browser${recent === 1 ? "" : "s"} recently syncing${browsers.length ? ` (tracking in: ${browsers.join(", ")})` : ""} · Last upload: ${lastSync ? new Date(lastSync).toLocaleString("en-GB", { timeZone: "Asia/Colombo" }) : "No uploads yet"}` : loading ? "Loading tracking data…" : "Report unavailable"}</p>}
-    {view === "team" ? <Team refreshed={rollup} onPick={id => { setReport(null); setUserId(id); setView("charts"); }} />
+    {view === "links" ? (
+      people.length > 0 && !userId
+        ? <div className="table-wrap"><p className="empty">Select a TA tag above to filter their visited links.</p></div>
+        : <LinksView people={people} selfId={selfId || userId} fixedUserId={userId || selfId} fixedDate={date} />
+    ) : view === "team" ? <Team refreshed={rollup} onPick={id => { setReport(null); setUserId(id); setView("live"); }} />
     : view === "tasks" ? <Tasks date={date} userId={userId} refreshed={updated + manual} span={span} onSpan={setSpan} />
     : view === "idle" ? people.length > 0 && !userId
       ? <div className="table-wrap"><p className="empty">Choose a person to see their idle &amp; break sessions.</p></div>

@@ -5,6 +5,7 @@ export default defineSchema({
   users: defineTable({
     email: v.string(), name: v.string(), isActive: v.boolean(),
     role: v.union(v.literal("admin"), v.literal("lead"), v.literal("user")),
+    trackAdminDetails: v.optional(v.boolean()),
   }).index("by_email", ["email"]),
   trackingDevices: defineTable({
     userId: v.id("users"), tokenHash: v.string(), expiresAt: v.number(),
@@ -15,6 +16,8 @@ export default defineSchema({
     dirty: v.optional(v.array(v.string())),
     // Browser and system ("Safari · macOS"), and whether the browser lets the extension see websites. Missing before 1.4.0.
     client: v.optional(v.string()), hostAccess: v.optional(v.boolean()),
+    // Timestamp when the TA clicked Stop (End Day) in the extension; 0/absent when active or paused.
+    stoppedAt: v.optional(v.number()),
   }).index("by_token", ["tokenHash"]).index("by_user", ["userId"]),
   trackingRows: defineTable({
     deviceId: v.id("trackingDevices"), userId: v.id("users"), date: v.string(), domain: v.string(),
