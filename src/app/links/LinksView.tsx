@@ -16,7 +16,7 @@ type LinkItem = {
   clicks: number;
 };
 
-const QUICK_DOMAINS = ["", "new.career141.com", "tasystem.career141.com", "aura.career141.com", "linkedin.com", "chatgpt.com", "docs.google.com"];
+const QUICK_DOMAINS = ["", "new.career141.com", "ta-system.career141.com", "aura.career141.com", "linkedin.com", "chatgpt.com", "docs.google.com"];
 
 export function LinksView({ people, selfId, fixedUserId, fixedDate }: { people: { id: string; name: string; active: boolean }[]; selfId: string; fixedUserId?: string; fixedDate?: string }) {
   const canAll = people.length > 0;
