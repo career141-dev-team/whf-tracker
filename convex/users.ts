@@ -31,6 +31,12 @@ export const listForService = internalQuery({
   handler: async (ctx) => (await ctx.db.query("users").collect()).sort((a, b) => a.name.localeCompare(b.name)),
 });
 
+/** Reads WFH_API_TOKEN from Convex env vars when not set in Next.js env. */
+export const serviceToken = internalQuery({
+  args: {},
+  handler: () => (process.env.WFH_API_TOKEN ?? "").trim(),
+});
+
 /** Creates the first admin, and only while there are no users at all. */
 export const bootstrap = internalMutation({
   args: { email: v.string() },

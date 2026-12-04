@@ -9,6 +9,20 @@ export type TrackActorResult =
   | { kind: "empty" }
   | { kind: "error"; status: number; message: string };
 
+let cachedServiceToken: { value: string; at: number } | null = null;
+const TOKEN_CACHE_MS = 5 * 60 * 1000;
+
+async function getExpectedServiceToken(): Promise<string> {
+  const fromEnv = (process.env.WFH_API_TOKEN ?? "").trim();
+  if (fromEnv) return fromEnv;
+  if (cachedServiceToken && Date.now() - cachedServiceToken.at < TOKEN_CACHE_MS) {
+    return cachedServiceToken.value;
+  }
+  const fromConvex = (await convexQuery<string>("users:serviceToken").catch(() => "")).trim();
+  if (fromConvex) cachedServiceToken = { value: fromConvex, at: Date.now() };
+  return fromConvex;
+}
+
 /**
  * Resolves the acting user from either a trusted ta-system service request
  * (WFH_API_TOKEN + x-actor-email + x-actor-role) or a browser Clerk session.
@@ -19,10 +33,11 @@ export async function resolveTrackActor(req: Request): Promise<TrackActorResult>
     return { kind: "error", status: 401, message: "Invalid service authentication headers." };
   }
   if (parsed) {
-    if (!(process.env.WFH_API_TOKEN ?? "").trim()) {
+    const expected = await getExpectedServiceToken();
+    if (!expected) {
       return { kind: "error", status: 503, message: "WFH_API_TOKEN is not configured." };
     }
-    if (!verifyServiceToken(parsed.token, process.env.WFH_API_TOKEN)) {
+    if (!verifyServiceToken(parsed.token, expected)) {
       return { kind: "error", status: 401, message: "Unauthorized service request." };
     }
     const found = await convexQuery<{ _id: string; isActive: boolean } | null>("users:lookupByEmail", { email: parsed.email });
