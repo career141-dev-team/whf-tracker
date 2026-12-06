@@ -3,7 +3,7 @@ import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireActor } from "./users";
-import { canViewAll, validClient, TA_DOMAINS, validateTrackingRows, validatePageRows, validateTaskRows, validateTimeline, validateClicks, validTrackingDate, TRACKING_RETENTION_MS, summarize, summarizeIdleSessions, dayRollup, groupOf, linkedinKind, linkedinSessions, pageUrl, trackingDay, dateRange, type PageList, type Timeline, type Analytics, type JobPage, type Team, type Group, type LinkedinVisits, type IdleSummary } from "../src/lib/tracking";
+import { canViewAll, validClient, TA_DOMAINS, validateTrackingRows, validatePageRows, validateTaskRows, validateTimeline, validateClicks, validTrackingDate, TRACKING_RETENTION_MS, summarize, summarizeIdleSessions, dayRollup, groupOf, linkedinKind, linkedinSessions, linkedinProjects, pageUrl, trackingDay, dateRange, type PageList, type Timeline, type Analytics, type JobPage, type Team, type Group, type LinkedinVisits, type IdleSummary } from "../src/lib/tracking";
 
 // Convex returns object keys sorted, so compare with sorted keys.
 const canon = (value: unknown) => JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : 1)) : v);
@@ -302,7 +302,7 @@ export const linkedin = internalQuery({
     // A plain user can only ever read their own pages, whatever userId they send.
     const userId = canViewAll(args.serviceRole ?? actor.role) ? args.userId : actor._id;
     if (!userId) throw new Error("Choose a person to see their LinkedIn pages.");
-    if (await isHiddenAdmin(ctx, String(userId))) return { pages: [], sessions: [], truncated: false };
+    if (await isHiddenAdmin(ctx, String(userId))) return { pages: [], sessions: [], projects: { totalRecruiterMs: 0, totalActiveMs: 0, unassignedMs: 0, projects: [] }, truncated: false };
     const pages: LinkedinVisits["pages"] = [];
     let read = 0;
     for (const date of dateRange(args.from, args.to).reverse()) {
@@ -314,8 +314,11 @@ export const linkedin = internalQuery({
     const segments = await ctx.db.query("trackingTimeline")
       .withIndex("by_user_date", q => q.eq("userId", userId as typeof actor._id).gte("date", args.from).lte("date", args.to))
       .take(10001);
+    const clicks = await ctx.db.query("trackingClicks")
+      .withIndex("by_user_date", q => q.eq("userId", userId as typeof actor._id).gte("date", args.from).lte("date", args.to))
+      .take(10001);
     // Longest first within each day; the cap keeps the response small.
-    return { pages: pages.slice(0, 1000), sessions: linkedinSessions(segments), truncated: pages.length > 1000 };
+    return { pages: pages.slice(0, 1000), sessions: linkedinSessions(segments, clicks), projects: linkedinProjects(segments), truncated: pages.length > 1000 };
   },
 });
 
@@ -405,7 +408,7 @@ export const tasks = internalQuery({
       byPerson.set(uid, p);
     }
     return {
-      tasks: [...byTask.values()].sort((a, b) => b.foregroundMs - a.foregroundMs),
+      tasks: [...byTask.values()].filter(t => t.foregroundMs >= 5000).sort((a, b) => b.foregroundMs - a.foregroundMs),
       people: [...byPerson.values()].sort((a, b) => b.totalMs - a.totalMs),
     };
   },

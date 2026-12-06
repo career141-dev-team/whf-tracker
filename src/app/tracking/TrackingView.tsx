@@ -7,6 +7,8 @@ import { GroupView } from "../GroupView";
 import { Team } from "../Team";
 import { Tasks } from "../Tasks";
 import { Linkedin } from "../Linkedin";
+import { IdleAnalysis } from "../IdleAnalysis";
+import { DailyTimelineBar } from "../DailyTimelineBar";
 import { Report } from "../Report";
 import { TaTagBar } from "../TaTagBar";
 
@@ -29,7 +31,7 @@ export function TrackingView({
   const [userId, setUserId] = useState(() => (canAll ? (people[0]?.id ?? "") : selfId));
   const [date, setDate] = useState(() => trackingDay());
   const [span, setSpan] = useState(1);
-  const [tab, setTab] = useState<"charts" | "tasks" | "linkedin" | "team">("charts");
+  const [tab, setTab] = useState<"charts" | "tasks" | "linkedin" | "idle" | "team">("charts");
   const [refresh, setRefresh] = useState(0);
 
   return (
@@ -84,10 +86,17 @@ export function TrackingView({
             <button type="button" aria-pressed={tab === "charts"} onClick={() => setTab("charts")}>Sites &amp; Daily Detail</button>
             <button type="button" aria-pressed={tab === "tasks"} onClick={() => setTab("tasks")}>Task Analytics</button>
             {(userId || !canAll) && (
-              <button type="button" aria-pressed={tab === "linkedin"} onClick={() => setTab("linkedin")}>LinkedIn &amp; Sessions</button>
+              <>
+                <button type="button" aria-pressed={tab === "linkedin"} onClick={() => setTab("linkedin")}>LinkedIn &amp; Projects</button>
+                <button type="button" aria-pressed={tab === "idle"} onClick={() => setTab("idle")}>Idle &amp; Breaks</button>
+              </>
             )}
             {canAll && <button type="button" aria-pressed={tab === "team"} onClick={() => setTab("team")}>Team Matrix</button>}
           </div>
+
+          {(userId || !canAll) && tab !== "team" && (
+            <DailyTimelineBar date={date} userId={canAll ? userId : selfId} refreshed={refresh} />
+          )}
 
           {tab === "team" && canAll ? (
             <Team refreshed={refresh} onPick={id => { setUserId(id); setTab("charts"); }} />
@@ -95,6 +104,8 @@ export function TrackingView({
             <Tasks date={date} userId={canAll ? userId : selfId} refreshed={refresh} span={span} onSpan={setSpan} />
           ) : tab === "linkedin" ? (
             <Linkedin date={date} userId={canAll ? userId : selfId} refreshed={refresh} span={span} onSpan={setSpan} />
+          ) : tab === "idle" ? (
+            <IdleAnalysis date={date} userId={canAll ? userId : selfId} refreshed={refresh} span={span} onSpan={setSpan} />
           ) : canAll && !userId ? (
             <GroupView date={date} refreshed={refresh} span={span} onSpan={setSpan} onPick={id => setUserId(id)} />
           ) : (

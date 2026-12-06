@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { duration, trackingDay, TASK_CATALOG, type Analytics, type Group } from "@/lib/tracking";
 import { TaTagBar } from "./TaTagBar";
 
-type Period = "today" | "week" | "month" | "custom";
+type Period = "today" | "day" | "week" | "month" | "custom";
 type TaskSummary = {
   tasks: { task: string; foregroundMs: number; activeMs: number; clicks: number; sessions: number }[];
   people: { userId: string; name: string; totalMs: number; activeMs: number; tasks: Record<string, number> }[];
@@ -15,10 +15,14 @@ const initials = (name: string) =>
 
 const hoursShort = (ms: number) => `${(ms / 3600000).toFixed(ms >= 3600000 ? 1 : 0)}h`;
 
-function periodDates(period: Period, customFrom: string, customTo: string): { from: string; to: string; goalHours: number; label: string } {
+function periodDates(period: Period, singleDay: string, customFrom: string, customTo: string): { from: string; to: string; goalHours: number; label: string } {
   const today = trackingDay();
   const earliest = trackingDay(Date.now() - 29 * 86400000);
   if (period === "today") return { from: today, to: today, goalHours: 6, label: "Today" };
+  if (period === "day") {
+    const d = singleDay < earliest ? earliest : singleDay > today ? today : singleDay;
+    return { from: d, to: d, goalHours: 6, label: d };
+  }
   if (period === "month") return { from: earliest, to: today, goalHours: 120, label: "This month" };
   if (period === "custom") {
     const f = customFrom < earliest ? earliest : customFrom > today ? today : customFrom;
@@ -51,8 +55,10 @@ function DualRing({ outerPct, innerPct, text }: { outerPct: number; innerPct: nu
 export function TaTrackOverview({ people, canAll: canAllProp, selfId, selfName }: { people: { id: string; name: string; active: boolean }[]; canAll?: boolean; selfId: string; selfName: string }) {
   const canAll = canAllProp ?? people.length > 0;
   const [period, setPeriod] = useState<Period>("week");
+  const [singleDay, setSingleDay] = useState(() => trackingDay(Date.now() - 86400000));
   const [customFrom, setCustomFrom] = useState(() => trackingDay(Date.now() - 6 * 86400000));
   const [customTo, setCustomTo] = useState(() => trackingDay());
+  const [expandedTa, setExpandedTa] = useState<Set<string>>(new Set());
   const [scope, setScope] = useState<"all" | "one">(canAll ? "all" : "one");
   const [selectedId, setSelectedId] = useState(() => (canAll ? (people[0]?.id ?? "") : selfId));
 
@@ -62,7 +68,7 @@ export function TaTrackOverview({ people, canAll: canAllProp, selfId, selfName }
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
-  const { from, to, goalHours, label } = periodDates(period, customFrom, customTo);
+  const { from, to, goalHours, label } = periodDates(period, singleDay, customFrom, customTo);
   const targetUserId = scope === "one" ? selectedId : "";
 
   useEffect(() => {
@@ -163,9 +169,9 @@ export function TaTrackOverview({ people, canAll: canAllProp, selfId, selfName }
         <h1>TA Track</h1>
         <div className="overview-controls">
           <div className="pill-group" role="group" aria-label="Timeframe">
-            {(["today", "week", "month", "custom"] as const).map(p => (
+            {(["today", "day", "week", "month", "custom"] as const).map(p => (
               <button key={p} type="button" className="pill" aria-pressed={period === p} onClick={() => setPeriod(p)}>
-                {p === "today" ? "Today" : p === "week" ? "This week" : p === "month" ? "This month" : "Custom"}
+                {p === "today" ? "Today" : p === "day" ? "Pick day" : p === "week" ? "This week" : p === "month" ? "This month" : "Custom"}
               </button>
             ))}
           </div>
@@ -185,6 +191,11 @@ export function TaTrackOverview({ people, canAll: canAllProp, selfId, selfName }
         />
       )}
 
+      {period === "day" && (
+        <div className="row" style={{ marginTop: 0 }}>
+          <label className="field">Select day<input type="date" value={singleDay} max={trackingDay()} min={trackingDay(Date.now() - 29 * 86400000)} onChange={e => setSingleDay(e.target.value)} /></label>
+        </div>
+      )}
       {period === "custom" && (
         <div className="row" style={{ marginTop: 0 }}>
           <label className="field">From<input type="date" value={customFrom} max={trackingDay()} min={trackingDay(Date.now() - 29 * 86400000)} onChange={e => setCustomFrom(e.target.value)} /></label>
@@ -338,23 +349,92 @@ export function TaTrackOverview({ people, canAll: canAllProp, selfId, selfName }
                     .slice(0, 3)
                     .map(([id, ms]) => `${catalog[id]?.label ?? id} (${duration(ms)})`)
                     .join(", ") || "—";
+                  const days = p.days ?? [];
+                  const isOpen = expandedTa.has(p.userId);
+                  const toggleDays = () => setExpandedTa(prev => {
+                    const next = new Set(prev);
+                    if (!next.delete(p.userId)) next.add(p.userId);
+                    return next;
+                  });
                   return (
-                    <tr key={p.userId}>
-                      <td>
-                        <button type="button" className="name" style={{ border: 0, background: "none", padding: 0, cursor: "pointer", font: "inherit", fontWeight: 600 }} onClick={() => { setSelectedId(p.userId); setScope("one"); }}>
-                          {p.name}
-                        </button>
-                      </td>
-                      <td><span className={`status-badge ${status.cls}`}>{status.label}</span></td>
-                      <td><strong>{duration(p.workedMs)}</strong></td>
-                      <td>{duration(p.insideMs)}</td>
-                      <td>{duration(p.outsideMs)}</td>
-                      <td>{duration(p.awayMs)}</td>
-                      <td className="soft">{topSites}</td>
-                      <td className="soft">{pTasks}</td>
-                    </tr>
+                    <Fragment key={p.userId}>
+                      <tr>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            {days.length > 0 && (
+                              <button type="button" className="chev" aria-expanded={isOpen} onClick={toggleDays} title="Show per-day breakdown">
+                                {isOpen ? "▾" : "▸"}
+                              </button>
+                            )}
+                            <button type="button" className="name" style={{ border: 0, background: "none", padding: 0, cursor: "pointer", font: "inherit", fontWeight: 600 }} onClick={() => { setSelectedId(p.userId); setScope("one"); }}>
+                              {p.name}
+                            </button>
+                          </div>
+                          {days.length > 1 && (
+                            <div className="faint" style={{ fontSize: 11.5 }}>{days.length} days · avg {duration(p.avgWorkedMs)}/day</div>
+                          )}
+                        </td>
+                        <td><span className={`status-badge ${status.cls}`}>{status.label}</span></td>
+                        <td><strong>{duration(p.workedMs)}</strong></td>
+                        <td>{duration(p.insideMs)}</td>
+                        <td>{duration(p.outsideMs)}</td>
+                        <td>{duration(p.awayMs)}</td>
+                        <td className="soft">{topSites}</td>
+                        <td className="soft">{pTasks}</td>
+                      </tr>
+                      {isOpen && days.map(d => (
+                        <tr key={`${p.userId}-${d.date}`} style={{ background: "var(--bg)" }}>
+                          <td className="soft" style={{ paddingLeft: 28 }}>{d.date}</td>
+                          <td className="faint">Day</td>
+                          <td>{duration(d.workedMs)}</td>
+                          <td>{duration(d.insideMs)}</td>
+                          <td>{duration(d.outsideMs)}</td>
+                          <td>{duration(d.awayMs)}</td>
+                          <td className="soft" colSpan={2}>
+                            Career141: {duration(d.taMs)} · LinkedIn/Recruiting: {duration(d.recruitingMs)}
+                          </td>
+                        </tr>
+                      ))}
+                    </Fragment>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {scope === "one" && (single?.days ?? []).length > 0 && (
+        <section className="panel" style={{ marginTop: 16 }}>
+          <div className="panel-head">
+            <h2>Daily Breakdown</h2>
+            <p>Per-day active time and category totals for {people.find(p => p.id === selectedId)?.name ?? selfName}</p>
+          </div>
+          <div className="table-wrap flat">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Active time</th>
+                  <th>Inside browser</th>
+                  <th>Outside browser</th>
+                  <th>Idle / Away</th>
+                  <th>Career141</th>
+                  <th>Recruiting</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...(single?.days ?? [])].reverse().map(d => (
+                  <tr key={d.date}>
+                    <td><strong>{d.date}</strong></td>
+                    <td><strong>{duration(d.workedMs)}</strong></td>
+                    <td>{duration(d.insideMs)}</td>
+                    <td>{duration(d.outsideMs)}</td>
+                    <td>{duration(d.awayMs)}</td>
+                    <td>{duration(d.taMs)}</td>
+                    <td>{duration(d.recruitingMs)}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
