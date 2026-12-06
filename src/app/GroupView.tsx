@@ -40,11 +40,11 @@ export function GroupView({ date, refreshed, span, onSpan, onPick }: { date: str
   const byCategory = CATEGORY_NAMES.map(label => ({ label, color: colorOf(label), value: data.categories.find(c => c.category === label)?.foregroundMs ?? 0 })).filter(s => s.value);
   const topSite = Math.max(1, ...data.domains.map(s => s.foregroundMs));
   const people = [...data.people].sort((a, b) => (sort.key === "name" ? a.name.localeCompare(b.name) : a[sort.key] - b[sort.key]) * (sort.desc ? -1 : 1));
-  const cards = [["Team worked", hours(sum("workedMs")), "Keyboard or mouse in use, summed over everyone."],
+  const cards = [["Team worked", duration(sum("workedMs")), "Keyboard or mouse in use, summed over everyone."],
     ["Avg worked per active day", duration(personDays ? sum("workedMs", basis) / personDays : 0), "Worked time divided by person-days with activity. Today is left out while it is still in progress."],
     ["People active", `${active} of ${data.people.length}`, "People with activity in this range, out of all active accounts."],
-    ["TA System", hours(sum("taMs")), "Website time on the TA System, including idle time. Not a share of Worked."],
-    ["Recruiting sites", hours(sum("recruitingMs")), "Website time on recruiting sites such as LinkedIn and Indeed, including idle time. Not a share of Worked."],
+    ["TA System", duration(sum("taMs")), "Website time on the TA System, including idle time. Not a share of Worked."],
+    ["Recruiting sites", duration(sum("recruitingMs")), "Website time on recruiting sites such as LinkedIn and Indeed, including idle time. Not a share of Worked."],
     ["Clicks", sum("clicks").toLocaleString(), "Mouse clicks on websites."]];
   const unknown = data.people.some(p => p.daysActive > 0 && !p.hasTimeline);
 

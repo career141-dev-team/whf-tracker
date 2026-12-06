@@ -216,16 +216,19 @@ type SiteMs = { domain: string; category: string; foregroundMs: number };
 export interface DailyRollup extends DaySummary { categories: Ms[]; topDomains: SiteMs[] }
 /** `people` counts who was active that day. */
 export type GroupDay = DaySummary & { people: number };
-export interface GroupPerson { userId: string; name: string; workedMs: number; insideMs: number; outsideMs: number; awayMs: number; taMs: number; recruitingMs: number; clicks: number; daysActive: number; avgWorkedMs: number; hasTimeline: boolean; topDomains?: SiteMs[]; enabled?: boolean; stoppedAt?: number; lastSyncAt?: number }
+export interface GroupPerson { userId: string; name: string; workedMs: number; insideMs: number; outsideMs: number; awayMs: number; taMs: number; recruitingMs: number; clicks: number; daysActive: number; avgWorkedMs: number; hasTimeline: boolean; days?: DaySummary[]; topDomains?: SiteMs[]; enabled?: boolean; stoppedAt?: number; lastSyncAt?: number }
 /** The whole team for a range: per-day totals, time per category, top 15 websites, and each person's totals (most worked first). */
 /** `people` lists everyone active, including those with no activity in the range. */
 export interface Group { days: GroupDay[]; categories: Ms[]; domains: SiteMs[]; people: GroupPerson[] }
 /** One LinkedIn page a person visited, merged across browsers. `url` is null when the address is masked. */
 export interface LinkedinPage { date: string; kind: LinkedinKind; path: string; title: string; url: string | null; foregroundMs: number; clicks: number }
 export type LinkedinKind = "profile" | "recruiter" | "job" | "other";
-export interface LinkedinSession { date: string; start: number; end: number; durationMs: number; activeMs: number; idleMs: number; tasks: string[]; pages: number }
+export interface LinkedinSession { date: string; start: number; end: number; durationMs: number; activeMs: number; idleMs: number; tasks: string[]; pages: number; profiles?: { title: string; url: string | null; path: string }[] }
+export interface LinkedinProjectCandidate { path: string; name: string; url: string | null; totalMs: number; activeMs: number }
+export interface LinkedinProject { projectId: string; title: string; totalMs: number; activeMs: number; sourcingMs: number; profileReviewMs: number; candidates: LinkedinProjectCandidate[] }
+export interface LinkedinProjectSummary { totalRecruiterMs: number; totalActiveMs: number; unassignedMs: number; projects: LinkedinProject[] }
 /** Newest day first. `truncated` is true when more than 1000 pages were found: the oldest are cut. */
-export interface LinkedinVisits { pages: LinkedinPage[]; sessions?: LinkedinSession[]; truncated: boolean }
+export interface LinkedinVisits { pages: LinkedinPage[]; sessions?: LinkedinSession[]; projects?: LinkedinProjectSummary; truncated: boolean }
 
 /** What a LinkedIn path is: a profile (including a Recruiter profile), a Recruiter page, a job page, or anything else. */
 export function linkedinKind(path: string): LinkedinKind {
@@ -277,6 +280,7 @@ export function groupOf(rollups: (DailyRollup & { userId: string })[], names: Ma
   for (const p of people.values()) {
     const mine = active.get(p.userId) ?? [], done = mine.filter(r => r.date !== trackingDay()), use = done.length ? done : mine;
     p.avgWorkedMs = use.length ? Math.round(use.reduce((sum, r) => sum + r.workedMs, 0) / use.length) : 0;
+    p.days = mine.map(({ categories: _c, topDomains: _t, ...d }) => d).sort((a, b) => b.date.localeCompare(a.date));
     const pSites = personSites.get(p.userId);
     if (pSites) p.topDomains = [...pSites.values()].sort((a, b) => b.foregroundMs - a.foregroundMs).slice(0, 8);
   }
@@ -361,6 +365,7 @@ export interface IdleSession {
   durationMs: number;
   kind: "away" | "lunch" | "break";
   classification: "lunch" | "approved_break" | "unclassified";
+  short?: boolean;
 }
 
 export interface IdleSummary {
@@ -369,6 +374,8 @@ export interface IdleSummary {
   lunchMs: number;
   approvedBreakMs: number;
   unclassifiedIdleMs: number;
+  shortBreakCount?: number;
+  shortBreakMs?: number;
   idleFrequency: number;
   extended10mCount: number;
   extended10mMs: number;
@@ -379,10 +386,15 @@ export interface IdleSummary {
   sessions: IdleSession[];
 }
 
+const MIN_BREAK_MS = 2 * 60000;
+const MIN_IDLE_SESSION_MS = 60000;
+const MERGE_BREAK_GAP_MS = 5 * 60000;
+
 export function summarizeIdleSessions(segments: (TimelineSegment & { _id?: string })[]): IdleSummary {
   let totalActiveMs = 0, totalIdleMs = 0, lunchMs = 0, approvedBreakMs = 0, unclassifiedIdleMs = 0;
+  let shortBreakCount = 0, shortBreakMs = 0;
   let extended10mCount = 0, extended10mMs = 0, extended15mCount = 0, extended15mMs = 0, extended20mCount = 0, extended20mMs = 0;
-  const sessions: IdleSession[] = [];
+  const raw: IdleSession[] = [];
   for (const s of segments) {
     if (s.end <= s.start) continue;
     if (s.kind === "page" || s.kind === "outside") {
@@ -392,36 +404,163 @@ export function summarizeIdleSessions(segments: (TimelineSegment & { _id?: strin
       continue;
     }
     const durationMs = s.end - s.start;
-    totalIdleMs += durationMs;
     const classification: IdleSession["classification"] =
       s.kind === "lunch" || s.classifiedAs === "lunch" ? "lunch" :
       s.kind === "break" || s.classifiedAs === "approved_break" ? "approved_break" : "unclassified";
-    if (classification === "lunch") lunchMs += durationMs;
-    else if (classification === "approved_break") approvedBreakMs += durationMs;
-    else {
-      unclassifiedIdleMs += durationMs;
-      if (durationMs >= 20 * 60000) { extended20mCount++; extended20mMs += durationMs; }
-      else if (durationMs >= 15 * 60000) { extended15mCount++; extended15mMs += durationMs; }
-      else if (durationMs >= 10 * 60000) { extended10mCount++; extended10mMs += durationMs; }
+    raw.push({ ...(s._id ? { id: String(s._id) } : {}), date: s.date, start: s.start, end: s.end, durationMs, kind: s.kind, classification });
+  }
+  // Merge consecutive lunch/break sessions of the same type within 5 minutes.
+  raw.sort((a, b) => a.start - b.start);
+  const merged: IdleSession[] = [];
+  for (const cur of raw) {
+    const prev = merged.at(-1);
+    if (
+      prev &&
+      prev.date === cur.date &&
+      prev.classification !== "unclassified" &&
+      prev.classification === cur.classification &&
+      cur.start - prev.end <= MERGE_BREAK_GAP_MS
+    ) {
+      prev.end = Math.max(prev.end, cur.end);
+      prev.durationMs += cur.durationMs;
+    } else {
+      merged.push({ ...cur });
     }
-    sessions.push({ ...(s._id ? { id: String(s._id) } : {}), date: s.date, start: s.start, end: s.end, durationMs, kind: s.kind, classification });
+  }
+  const sessions: IdleSession[] = [];
+  for (const s of merged) {
+    totalIdleMs += s.durationMs;
+    if (s.classification !== "unclassified" && s.durationMs < MIN_BREAK_MS) {
+      shortBreakCount++;
+      shortBreakMs += s.durationMs;
+      unclassifiedIdleMs += s.durationMs;
+      sessions.push({ ...s, short: true });
+      continue;
+    }
+    if (s.classification === "unclassified" && s.durationMs < MIN_IDLE_SESSION_MS) {
+      unclassifiedIdleMs += s.durationMs;
+      continue;
+    }
+    if (s.classification === "lunch") lunchMs += s.durationMs;
+    else if (s.classification === "approved_break") approvedBreakMs += s.durationMs;
+    else {
+      unclassifiedIdleMs += s.durationMs;
+      if (s.durationMs >= 20 * 60000) { extended20mCount++; extended20mMs += s.durationMs; }
+      else if (s.durationMs >= 15 * 60000) { extended15mCount++; extended15mMs += s.durationMs; }
+      else if (s.durationMs >= 10 * 60000) { extended10mCount++; extended10mMs += s.durationMs; }
+    }
+    sessions.push(s);
   }
   sessions.sort((a, b) => b.start - a.start);
   return {
     totalIdleMs, totalActiveMs, lunchMs, approvedBreakMs, unclassifiedIdleMs,
-    idleFrequency: sessions.length,
+    shortBreakCount, shortBreakMs,
+    idleFrequency: sessions.filter(s => !s.short).length,
     extended10mCount, extended10mMs, extended15mCount, extended15mMs, extended20mCount, extended20mMs,
     sessions,
   };
 }
 
-/** Group consecutive LinkedIn timeline segments (within a 5-minute gap) into Individual Search Sessions. */
-export function linkedinSessions(segments: Pick<TimelineSegment, "date" | "kind" | "domain" | "path" | "task" | "start" | "end" | "activeMs" | "idleMs">[]): LinkedinSession[] {
+const cleanLinkedinTitle = (title: string) =>
+  title.replace(/\s*[|\-–]\s*(LinkedIn Recruiter|LinkedIn Talent Solutions|LinkedIn).*$/i, "").trim();
+
+/** Group LinkedIn Recruiter segments by Project ID and attribute candidate profile views to the active project. */
+export function linkedinProjects(
+  segments: Pick<TimelineSegment, "date" | "kind" | "domain" | "path" | "title" | "start" | "end" | "activeMs">[],
+): LinkedinProjectSummary {
+  const sorted = segments
+    .filter(s => s.kind === "page" && (s.domain === "linkedin.com" || s.domain.endsWith(".linkedin.com")) && s.end > s.start)
+    .sort((a, b) => a.start - b.start);
+
+  const projects = new Map<string, {
+    projectId: string;
+    title: string;
+    totalMs: number;
+    activeMs: number;
+    sourcingMs: number;
+    profileReviewMs: number;
+    candidates: Map<string, LinkedinProjectCandidate>;
+  }>();
+
+  let totalRecruiterMs = 0, totalActiveMs = 0, unassignedMs = 0;
+  let activeDate = "", activeProjectId = "";
+
+  for (const s of sorted) {
+    const dur = s.end - s.start;
+    const path = (s.path || "").split("?")[0];
+    const kind = linkedinKind(path);
+    const hireMatch = path.match(/^\/talent\/hire\/([^/]+)|^\/recruiter\/projects\/([^/]+)/);
+    const explicitProjectId = hireMatch?.[1] || hireMatch?.[2] || "";
+    const isRecruiter = kind === "recruiter" || /^\/(talent|recruiter)(\/|$)/.test(path);
+
+    if (s.date !== activeDate) { activeDate = s.date; activeProjectId = ""; }
+    if (explicitProjectId) activeProjectId = explicitProjectId;
+
+    const projectId = explicitProjectId || (kind === "profile" && activeProjectId ? activeProjectId : "");
+    if (!isRecruiter && !projectId) continue;
+
+    totalRecruiterMs += dur;
+    totalActiveMs += s.activeMs;
+
+    if (!projectId) {
+      unassignedMs += dur;
+      continue;
+    }
+
+    let proj = projects.get(projectId);
+    if (!proj) {
+      proj = { projectId, title: `Project ${projectId}`, totalMs: 0, activeMs: 0, sourcingMs: 0, profileReviewMs: 0, candidates: new Map() };
+      projects.set(projectId, proj);
+    }
+    proj.totalMs += dur;
+    proj.activeMs += s.activeMs;
+
+    const isProfile = kind === "profile" || /\/profile\/[^/]+/.test(path);
+    if (isProfile) {
+      proj.profileReviewMs += dur;
+      const candKey = path.match(/^\/in\/[^/]+|^\/talent\/(?:.*\/)?profile\/[^/]+/)?.[0] ?? path;
+      const existing = proj.candidates.get(candKey);
+      const candName = cleanLinkedinTitle(s.title) || candKey;
+      if (existing) {
+        existing.totalMs += dur;
+        existing.activeMs += s.activeMs;
+        if (candName && existing.name === candKey) existing.name = candName;
+      } else {
+        proj.candidates.set(candKey, { path: candKey, name: candName, url: pageUrl("www.linkedin.com", path), totalMs: dur, activeMs: s.activeMs });
+      }
+    } else {
+      proj.sourcingMs += dur;
+      const cleaned = cleanLinkedinTitle(s.title);
+      if (cleaned && proj.title === `Project ${projectId}`) proj.title = cleaned;
+    }
+  }
+
+  return {
+    totalRecruiterMs,
+    totalActiveMs,
+    unassignedMs,
+    projects: [...projects.values()]
+      .map(p => ({ ...p, candidates: [...p.candidates.values()].sort((a, b) => b.totalMs - a.totalMs) }))
+      .sort((a, b) => b.totalMs - a.totalMs),
+  };
+}
+
+/** Group consecutive LinkedIn timeline segments (within a 5-minute gap) into Individual Search Sessions, including all clicked/visited links. */
+export function linkedinSessions(
+  segments: Pick<TimelineSegment, "date" | "kind" | "domain" | "path" | "title" | "task" | "start" | "end" | "activeMs" | "idleMs">[],
+  clicks: Pick<ClickEvent, "at" | "domain" | "path" | "label" | "link">[] = [],
+): LinkedinSession[] {
   const GAP_MS = 5 * 60000;
   const li = segments
     .filter(s => s.kind === "page" && (s.domain === "linkedin.com" || s.domain.endsWith(".linkedin.com")) && s.end > s.start)
     .sort((a, b) => a.start - b.start);
-  const sessions: (LinkedinSession & { _tasks: Set<string>; _paths: Set<string> })[] = [];
+  const sessions: (LinkedinSession & { _tasks: Set<string>; _paths: Set<string>; _profiles: Map<string, { title: string; url: string | null; path: string }> })[] = [];
+  const addLink = (map: Map<string, { title: string; url: string | null; path: string }>, path: string, title: string, explicitUrl?: string | null) => {
+    if (!path) return;
+    const url = explicitUrl !== undefined ? explicitUrl : pageUrl("www.linkedin.com", path);
+    const label = cleanLinkedinTitle(title) || path;
+    if (!map.has(path)) map.set(path, { title: label, url, path });
+  };
   for (const s of li) {
     const last = sessions.at(-1);
     if (last && last.date === s.date && s.start - last.end <= GAP_MS) {
@@ -431,7 +570,10 @@ export function linkedinSessions(segments: Pick<TimelineSegment, "date" | "kind"
       last.idleMs += s.idleMs;
       if (s.task) last._tasks.add(s.task);
       if (s.path) last._paths.add(s.path);
+      addLink(last._profiles, s.path, s.title || "");
     } else {
+      const _profiles = new Map<string, { title: string; url: string | null; path: string }>();
+      addLink(_profiles, s.path, s.title || "");
       sessions.push({
         date: s.date,
         start: s.start,
@@ -443,10 +585,26 @@ export function linkedinSessions(segments: Pick<TimelineSegment, "date" | "kind"
         pages: 0,
         _tasks: new Set(s.task ? [s.task] : []),
         _paths: new Set(s.path ? [s.path] : []),
+        _profiles,
       });
     }
   }
+  for (const c of clicks) {
+    if (!(c.domain === "linkedin.com" || c.domain.endsWith(".linkedin.com"))) continue;
+    const target = sessions.find(s => c.at >= s.start && c.at <= s.end);
+    if (!target) continue;
+    if (c.link) {
+      const slash = c.link.indexOf("/");
+      const dom = slash > 0 ? c.link.slice(0, slash) : c.domain;
+      const p = slash > 0 ? c.link.slice(slash) : c.link;
+      if (dom === "linkedin.com" || dom.endsWith(".linkedin.com")) {
+        addLink(target._profiles, p, c.label || p, pageUrl(dom, p));
+      }
+    } else if (c.path) {
+      addLink(target._profiles, c.path, c.label || c.path);
+    }
+  }
   return sessions
-    .map(({ _tasks, _paths, ...rest }) => ({ ...rest, tasks: [..._tasks], pages: _paths.size }))
+    .map(({ _tasks, _paths, _profiles, ...rest }) => ({ ...rest, tasks: [..._tasks], pages: _paths.size, profiles: [..._profiles.values()] }))
     .sort((a, b) => b.start - a.start);
 }

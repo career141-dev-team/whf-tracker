@@ -60,12 +60,19 @@ export function Tasks({ date, userId, refreshed, span, onSpan }: { date: string;
 
       {groups.map(groupName => {
         const items = Object.entries(catalog).filter(([, meta]) => meta.group === groupName);
+        const groupTotal = items.reduce((s, [id]) => s + (byId.get(id)?.foregroundMs ?? 0), 0);
+        const groupPct = totalMs ? Math.round((groupTotal / totalMs) * 100) : 0;
         return (
           <div key={groupName} className="table-wrap" style={{ marginTop: 16 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 14px", borderBottom: "1px solid var(--rule)" }}>
+              <strong>{groupName}</strong>
+              <span className="soft">{duration(groupTotal)} ({groupPct}% of tracked tasks)</span>
+            </div>
             <table>
               <thead>
                 <tr>
-                  <th>{groupName} Task</th>
+                  <th>Task</th>
+                  <th>Share</th>
                   <th>Total time</th>
                   <th>Active time</th>
                   <th>Idle time</th>
@@ -78,9 +85,18 @@ export function Tasks({ date, userId, refreshed, span, onSpan }: { date: string;
                 {items.map(([id, meta]) => {
                   const row = byId.get(id);
                   const domains = row ? Object.entries(row.domains).sort((a, b) => b[1] - a[1]).map(([d]) => d).join(", ") : "—";
+                  const pct = totalMs && row ? Math.round((row.foregroundMs / totalMs) * 100) : 0;
                   return (
                     <tr key={id}>
                       <td><strong>{meta.label}</strong></td>
+                      <td style={{ minWidth: 110 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <span className="hbar-track" style={{ flex: 1, height: 8 }}>
+                            <span className="hbar-fill" style={{ width: `${row ? Math.max(3, pct) : 0}%`, background: "var(--accent)" }} />
+                          </span>
+                          <span className="faint" style={{ fontSize: 11.5, minWidth: 28 }}>{pct}%</span>
+                        </div>
+                      </td>
                       <td>{row ? duration(row.foregroundMs) : "0h 0m 0s"}</td>
                       <td>{row ? duration(row.activeMs) : "0h 0m 0s"}</td>
                       <td>{row ? duration(row.idleMs) : "0h 0m 0s"}</td>

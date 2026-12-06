@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as tracking from "../convex/tracking";
 import * as users from "../convex/users";
-import { canViewAll, categoryOf, linkedinKind, linkedinSessions, pageUrl, dayRollup, summarize, summarizeIdleSessions, mergeSegments, taJob, validClient, dateRange, validateTrackingRows, validatePageRows, validateTaskRows, checkPageRow, validateTimeline, validateClicks, trackingDay, validTrackingDate } from "../src/lib/tracking";
+import { canViewAll, categoryOf, linkedinKind, linkedinSessions, linkedinProjects, pageUrl, dayRollup, summarize, summarizeIdleSessions, mergeSegments, taJob, validClient, dateRange, validateTrackingRows, validatePageRows, validateTaskRows, checkPageRow, validateTimeline, validateClicks, trackingDay, validTrackingDate } from "../src/lib/tracking";
 import { pageOf, titleAllowed } from "../career141-browser-tracker/core.js";
 
 // Run the real Convex handlers against an in-memory database.
@@ -418,13 +418,18 @@ assert.equal(validTasks.length, 3);
 assert.equal(validTasks[0].task, "cv_upload");
 
 const liSessions = linkedinSessions([
-  { date: day, kind: "page", domain: "linkedin.com", path: "/search/results/people/", task: "linkedin_search", start: now - 900000, end: now - 840000, activeMs: 60000, idleMs: 0 },
-  { date: day, kind: "page", domain: "linkedin.com", path: "/in/jane-doe/", task: "candidate_research", start: now - 800000, end: now - 740000, activeMs: 60000, idleMs: 0 },
-  { date: day, kind: "page", domain: "linkedin.com", path: "/search/results/people/", task: "linkedin_search", start: now - 120000, end: now - 60000, activeMs: 50000, idleMs: 10000 },
+  { date: day, kind: "page", domain: "linkedin.com", path: "/search/results/people/", title: "Search | LinkedIn", task: "linkedin_search", start: now - 900000, end: now - 840000, activeMs: 60000, idleMs: 0 },
+  { date: day, kind: "page", domain: "linkedin.com", path: "/in/jane-doe/", title: "Jane Doe | LinkedIn", task: "candidate_research", start: now - 800000, end: now - 740000, activeMs: 60000, idleMs: 0 },
+  { date: day, kind: "page", domain: "linkedin.com", path: "/search/results/people/", title: "Search | LinkedIn", task: "linkedin_search", start: now - 120000, end: now - 60000, activeMs: 50000, idleMs: 10000 },
+], [
+  { at: now - 810000, domain: "linkedin.com", path: "/search/results/people/", label: "John Smith", link: "www.linkedin.com/in/john-smith/" },
 ]);
 assert.equal(liSessions.length, 2, "LinkedIn segments separated by >5m form two individual search sessions");
 assert.equal(liSessions[0].durationMs, 60000);
 assert.equal(liSessions[1].pages, 2);
+assert.equal(liSessions[1].profiles?.length, 3);
+assert.equal(liSessions[1].profiles?.[1].url, "https://www.linkedin.com/in/jane-doe/");
+assert.equal(liSessions[1].profiles?.[2].url, "https://www.linkedin.com/in/john-smith/");
 
 // Admins are excluded from team-wide report & group tracking lists.
 await track("pair", { actorId: admin, tokenHash: "admin-token" });
@@ -449,6 +454,29 @@ assert.equal((await track("analytics", { actorId: admin, from: row.date, to: row
 // Turning trackAdminDetails back off hides the admin again.
 await account("save", { actorId: admin, email: adminDoc.email, name: adminDoc.name, role: "admin", isActive: true, trackAdminDetails: false });
 assert.equal((await track("group", { actorId: admin, from: row.date, to: row.date })).people.some((p: Row) => p.userId === admin), false, "toggled-off admin is hidden again");
+
+// LinkedIn Recruiter project grouping & candidate attribution across brief tab switches.
+const projSummary = linkedinProjects([
+  { date: day, kind: "page", domain: "linkedin.com", path: "/talent/hire/9001/discover/recruiterSearch", title: "Senior Java Dev | LinkedIn Recruiter", start: now - 600000, end: now - 480000, activeMs: 120000 },
+  { date: day, kind: "page", domain: "chatgpt.com", path: "/c/1", title: "Research", start: now - 480000, end: now - 420000, activeMs: 60000 },
+  { date: day, kind: "page", domain: "linkedin.com", path: "/talent/profile/cand-1", title: "Jane Doe | LinkedIn Recruiter", start: now - 420000, end: now - 300000, activeMs: 120000 },
+]);
+assert.equal(projSummary.projects.length, 1);
+assert.equal(projSummary.projects[0].projectId, "9001");
+assert.equal(projSummary.projects[0].title, "Senior Java Dev");
+assert.equal(projSummary.projects[0].candidates.length, 1);
+assert.equal(projSummary.projects[0].candidates[0].name, "Jane Doe");
+
+// Idle & break cleanup: merges nearby lunch segments, filters <2m accidental clicks and <60s micro-idle noise.
+const cleanedIdle = summarizeIdleSessions([
+  { date: day, start: now - 1100000, end: now - 1080000, kind: "away", domain: "", path: "", title: "", activeMs: 0, idleMs: 20000, movementSeconds: 0, clicks: 0 },
+  { date: day, start: now - 1000000, end: now - 950000, kind: "break", domain: "", path: "", title: "", activeMs: 0, idleMs: 50000, movementSeconds: 0, clicks: 0 },
+  { date: day, start: now - 800000, end: now - 500000, kind: "lunch", domain: "", path: "", title: "", activeMs: 0, idleMs: 300000, movementSeconds: 0, clicks: 0 },
+  { date: day, start: now - 450000, end: now - 150000, kind: "lunch", domain: "", path: "", title: "", activeMs: 0, idleMs: 300000, movementSeconds: 0, clicks: 0 },
+]);
+assert.equal(cleanedIdle.shortBreakCount, 1);
+assert.equal(cleanedIdle.lunchMs, 600000);
+assert.equal(cleanedIdle.idleFrequency, 1);
 
 const idleSum = summarizeIdleSessions([
   { date: day, start: now - 3600000, end: now - 2400000, kind: "page", domain: "aura.career141.com", path: "/candidates", title: "", activeMs: 1100000, idleMs: 100000, movementSeconds: 0, clicks: 0 },

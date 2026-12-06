@@ -95,8 +95,8 @@ export function Analytics({ date, userId, refreshed, span, onSpan }: { date: str
   const sites = data.domains.filter(d => !category || d.category === category).slice(0, 10);
   const topSite = Math.max(1, ...sites.map(s => s.foregroundMs));
   const days = data.days.map(d => d.date);
-  const cards = [["Worked", hours(sum("workedMs")), "Keyboard or mouse in use, in the browser or another app."], ["Inside browser", hours(sum("insideMs")), "Website time, including time with no keyboard or mouse use."],
-    ["Outside browser", timeline ? hours(sum("outsideMs")) : "—", "Working in another app."], ["Away from keyboard", timeline ? hours(sum("awayMs")) : "—", "No keyboard or mouse use for 10 minutes, or screen locked."], ["TA System", hours(sum("taMs")), "Website time on the TA System, including idle time. Not a share of Worked."], ["Recruiting sites", hours(sum("recruitingMs")), "Website time on recruiting sites such as LinkedIn and Indeed, including idle time. Not a share of Worked."], ["Clicks", sum("clicks").toLocaleString(), "Mouse clicks on websites."]];
+  const cards = [["Worked", duration(sum("workedMs")), "Keyboard or mouse in use, in the browser or another app."], ["Inside browser", duration(sum("insideMs")), "Website time, including time with no keyboard or mouse use."],
+    ["Outside browser", timeline ? duration(sum("outsideMs")) : "—", "Working in another app."], ["Away from keyboard", timeline ? duration(sum("awayMs")) : "—", "No keyboard or mouse use for 10 minutes, or screen locked."], ["TA System", duration(sum("taMs")), "Website time on the TA System, including idle time. Not a share of Worked."], ["Recruiting sites", duration(sum("recruitingMs")), "Website time on recruiting sites such as LinkedIn and Indeed, including idle time. Not a share of Worked."], ["Clicks", sum("clicks").toLocaleString(), "Mouse clicks on websites."]];
 
   return <div className="analytics">
     {spans}

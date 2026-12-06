@@ -59,12 +59,18 @@ export function IdleAnalysis({ date, userId, refreshed, span, onSpan }: { date: 
         <div className="card"><span className="soft">Active vs Idle</span><strong>{activePct}% active</strong><span className="faint">{duration(data.totalActiveMs)} active / {duration(data.totalIdleMs)} idle</span></div>
         <div className="card"><span className="soft">Idle frequency</span><strong>{data.idleFrequency} sessions</strong></div>
         <div className="card"><span className="soft">Extended (&gt;10m / 15m / 20m)</span><strong>{data.extended10mCount} / {data.extended15mCount} / {data.extended20mCount}</strong></div>
-        <div className="card"><span className="soft">Lunch &amp; Approved breaks</span><strong>{duration(data.lunchMs + data.approvedBreakMs)}</strong></div>
+        <div className="card"><span className="soft">Lunch</span><strong>{duration(data.lunchMs)}</strong></div>
+        <div className="card"><span className="soft">Approved breaks</span><strong>{duration(data.approvedBreakMs)}</strong></div>
         <div className="card"><span className="soft">Unclassified idle</span><strong>{duration(data.unclassifiedIdleMs)}</strong></div>
       </div>
+      {(data.shortBreakCount ?? 0) > 0 && (
+        <p className="soft" style={{ marginTop: 10 }}>
+          {data.shortBreakCount} short (&lt;2m) accidental break click{data.shortBreakCount === 1 ? "" : "s"} ({duration(data.shortBreakMs ?? 0)}) excluded from Lunch &amp; Break totals.
+        </p>
+      )}
 
       <div className="table-wrap" style={{ marginTop: 16 }}>
-        {data.sessions.length ? (
+        {data.sessions.filter(s => !s.short && s.durationMs >= 60000 && (s.classification === "unclassified" || s.durationMs >= 120000)).length ? (
           <table>
             <thead>
               <tr>
@@ -77,7 +83,7 @@ export function IdleAnalysis({ date, userId, refreshed, span, onSpan }: { date: 
               </tr>
             </thead>
             <tbody>
-              {data.sessions.map((s, i) => (
+              {data.sessions.filter(s => !s.short && s.durationMs >= 60000 && (s.classification === "unclassified" || s.durationMs >= 120000)).map((s, i) => (
                 <tr key={s.id ?? `${s.start}-${i}`}>
                   <td>{s.date}</td>
                   <td>{time(s.start)}</td>
@@ -86,15 +92,22 @@ export function IdleAnalysis({ date, userId, refreshed, span, onSpan }: { date: 
                   <td className="soft">{s.kind === "lunch" ? "Popup · Lunch" : s.kind === "break" ? "Popup · Break" : "Auto idle"}</td>
                   <td>
                     {data.canClassify && s.id ? (
-                      <select
-                        disabled={saving === s.id}
-                        value={s.classification === "unclassified" ? "" : s.classification}
-                        onChange={e => classify(s.id!, e.target.value)}
-                      >
-                        <option value="">Unclassified idle</option>
-                        <option value="lunch">Lunch</option>
-                        <option value="approved_break">Approved break</option>
-                      </select>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <select
+                          disabled={saving === s.id}
+                          value={s.classification === "unclassified" ? "" : s.classification}
+                          onChange={e => classify(s.id!, e.target.value)}
+                        >
+                          <option value="">Unclassified idle</option>
+                          <option value="lunch">Lunch</option>
+                          <option value="approved_break">Approved break</option>
+                        </select>
+                        {s.classification === "unclassified" && s.durationMs >= 10 * 60000 && (
+                          <button type="button" className="secondary" style={{ whiteSpace: "nowrap", padding: "4px 8px", fontSize: 12 }} disabled={saving === s.id} onClick={() => classify(s.id!, "lunch")}>
+                            Mark as Lunch
+                          </button>
+                        )}
+                      </div>
                     ) : (
                       <span>{s.classification === "lunch" ? "Lunch" : s.classification === "approved_break" ? "Approved break" : "Unclassified idle"}</span>
                     )}
