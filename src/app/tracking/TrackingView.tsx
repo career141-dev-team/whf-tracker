@@ -27,8 +27,8 @@ export function TrackingView({
 }) {
   const canAll = canAllProp ?? people.length > 0;
   const [section, setSection] = useState<"analytics" | "reports">(initialSection);
-  // Default to the first non-admin TA so Analytics opens on a per-day view of a TA (never an admin).
-  const [userId, setUserId] = useState(() => (canAll ? (people[0]?.id ?? "") : selfId));
+  // Leads and admins open on All TAs ("" = everyone); the first person on the list was often a lead with no data.
+  const [userId, setUserId] = useState(() => (canAll ? "" : selfId));
   const [date, setDate] = useState(() => trackingDay());
   const [span, setSpan] = useState(1);
   const [tab, setTab] = useState<"charts" | "tasks" | "linkedin" | "idle" | "team">("charts");
@@ -62,7 +62,7 @@ export function TrackingView({
               includeAll
               onSelect={id => {
                 setUserId(id);
-                if (!id && tab === "linkedin") setTab("charts");
+                if (!id && (tab === "linkedin" || tab === "idle")) setTab("charts");
               }}
             />
           )}
